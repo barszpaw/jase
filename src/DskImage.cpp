@@ -60,9 +60,9 @@ bool DskImage::load(const std::string& path)
 		return false;
 	}
 	newData.resize((size_t)size);
-	size_t n = fread(newData.data(), 1, (size_t)size, pf);
+	size_t bytesRead = fread(newData.data(), 1, (size_t)size, pf);
 	fclose(pf);
-	if (n != (size_t)size) {
+	if (bytesRead != (size_t)size) {
 		fprintf(stderr, "DskImage::load: short read on %s\n", path.c_str());
 		return false;
 	}

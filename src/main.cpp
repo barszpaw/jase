@@ -929,12 +929,12 @@ int main(int argc, char *argv[])
 			*firstColon = '\0';
 			char* linkPortStr = firstColon + 1;
 			char* secondColon = strchr(linkPortStr, ':');
-			int debugPort = 0;
+			int bridgeDebugPort = 0;
 			if (secondColon) {
 				*secondColon = '\0';
-				debugPort = atoi(secondColon + 1);
+				bridgeDebugPort = atoi(secondColon + 1);
 			}
-			if (!minZX.getFdd3000()->connectBridge(arg, atoi(linkPortStr), debugPort)) {
+			if (!minZX.getFdd3000()->connectBridge(arg, atoi(linkPortStr), bridgeDebugPort)) {
 				std::cerr << "--fdd3000-bridge: failed to connect to " << arg << std::endl;
 			}
 		}
