@@ -1097,7 +1097,6 @@ uint8_t MinZX::processInputPort(uint16_t port)
 
 void MinZX::processOutputPort(uint16_t port, uint8_t value)
 {
-	uint8_t hiport = port >> 8;
 	uint8_t loport = port & 0xFF;
 
 	for (Peripheral* p : peripherals_) {
@@ -1147,7 +1146,6 @@ void MinZX::processOutputPort(uint16_t port, uint8_t value)
 		return;
 	}
 
-	uint8_t tmp_data = value;
 	switch (loport) {
 		case 0xFE: {
 
