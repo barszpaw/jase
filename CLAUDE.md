@@ -56,9 +56,25 @@
   and is unrelated to the FDD3000-specific firewall exception above, and
   closing that exception does not change z80cpp's license status at all.
   `src/z80free/` (an older, now-unreferenced third-party Z80 core import
-  with its own bundled `COPYING`/`JASE_PROVENANCE.md`) is a separate,
-  untouched, pre-existing situation too — not evaluated as part of this
-  closure.
+  with its own bundled `COPYING`/`JASE_PROVENANCE.md`) WAS a separate,
+  pre-existing situation not evaluated as part of this closure —
+  **now resolved, 2026-12-01**: confirmed via grep (zero `#include
+  "Z80free.h"` anywhere in the active tree, zero references in any
+  Makefile target's object list) that it was genuinely dead, same
+  category as the `Wd1772.cpp` case above (GPL-3 code, superseded by
+  JASE's own `z80cpp`/`Wd1772Fsm`, sitting unreferenced in an otherwise-
+  MIT tree). User confirmed the project's general pattern explicitly:
+  borrowed from Fuse/ZEsarUX/MAME-dev to learn FDD3000 emulation, then
+  successively replaced with proprietary code as each piece came
+  together. **`src/z80free/` deleted** (12 files, `COPYING`/
+  `JASE_PROVENANCE.md` included) and the Makefile's dead `-Isrc/z80free`
+  include flag removed from both the `INCLUDES` var and the `%.o: %.c`
+  rule (the rule itself stays, kept for a possible future plain-C
+  build). Unlike `Wd1772.cpp`, this was never actually compiled into
+  the shipped binary (not part of any Makefile target's SRCS/OBJS), so
+  there was no live GPL-contamination-of-the-binary risk — this closure
+  is about removing stale GPL source from an MIT tree, not an active
+  licensing leak into `jase` itself.
 
 ## SDI ROM Disassembly Workflow
 - Po dokonaniu ostatecznej identyfikacji adresu procedur, skoków, danych lub

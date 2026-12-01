@@ -18,7 +18,7 @@ CXXFLAGS ?= -std=c++17 -O2 -Wall -MMD -MP
 # nlohmann_json (settings.json loading, main.cpp): `sudo apt install
 # nlohmann-json3-dev` -- header-only, this just confirms it's present and
 # adds its -I if the package ever relocates it off the default system path.
-INCLUDES := -Iinclude -Iinclude/z80cpp -Isrc/z80free $(shell pkg-config --cflags sdl2) $(shell pkg-config --cflags nlohmann_json)
+INCLUDES := -Iinclude -Iinclude/z80cpp $(shell pkg-config --cflags sdl2) $(shell pkg-config --cflags nlohmann_json)
 LIBS     := $(shell pkg-config --libs sdl2) -ldl
 
 # src/mame_z80/, src/mame_wd1772/ (BSD-3-Clause MAME ports): kept in the
@@ -113,7 +113,7 @@ tools/raw2dsk.o: tools/raw2dsk.cpp
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -c $< -o $@
 
 %.o: %.c
-	$(CC) $(CFLAGS) -Isrc/z80free -c $< -o $@
+	$(CC) $(CFLAGS) -c $< -o $@
 
 # Plugin objects are built with -fPIC into their own .plugin.o (so they
 # don't collide with the core's plain .o of the same source, e.g.
