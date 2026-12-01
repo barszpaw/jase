@@ -51,3 +51,60 @@ lib/SDL2/x64/
 # generate src/OsdFont.h via tools/font/bake_mago_font.py) — not ours to
 # distribute either, keep local only
 mago1.ttf
+
+# Reference-only source trees (full third-party hardware/firmware project
+# dumps kept locally for consultation during development, never meant to
+# be part of a JASE release — not ours to distribute, and in the PIC
+# firmware tree's case includes machine-generated build artifacts too).
+# 2026-12-01, release cleanup.
+/docs/2017.06.03 - Dandanator Mini Menu Z80 Code/
+/docs/2017.09.22 - Dandanator Mini PIC Firmware/
+/docs/DandanatorAMIE/
+/docs/GAL22v10 PLD&JED ZX Dandanator Mini v2.0/
+
+# VC1541/SDI research scratch: ad-hoc disassembly working files, a
+# scraped copy of speccy4ever.speccy.org (including copyrighted C64 game
+# disk images under disk/ and a bundled 1990s DOS disassembler toolkit
+# under rom/sourcer/ — neither is ours to distribute), and skoolkit's own
+# generated HTML output. The CURATED facts/docs this research produced
+# (VC1541.md, SDI103J_labeled_disasm.asm, butterfield-1983-serial-bus.md,
+# the tracked rom/SDI/*.pdf scans) stay tracked; only the raw/generated
+# working material is ignored here.
+/docs/VC1541/Gemini_supported_deassembly/
+/docs/VC1541/SDI103J_ED3DC6CD.asm
+/docs/VC1541/SDI103J_ED3DC6CD.h
+/docs/VC1541/SDI103J_ED3DC6CD_ghidra_disasm.txt
+/docs/VC1541/SDI103J_ED3DC6CD_symbols.txt
+/docs/VC1541/skoolkit/
+/docs/VC1541/web/speccy4ever.speccy.org/disk/
+/docs/VC1541/web/speccy4ever.speccy.org/rom/SDI103J_ED3DC6CD.skool
+/docs/VC1541/web/speccy4ever.speccy.org/rom/sourcer/
+
+# FDD3000 research scratch: real hardware manuals/photos and the M397
+# interface board's own vendor archive, kept locally for reference while
+# reverse-engineering the protocol — not ours to distribute. The curated
+# write-ups this research produced (FDD35_station_clone/EMULATION_SPEC.md,
+# HEADLESS_CPM.md, sources/loadzx-ti-technical-info.md) stay tracked.
+/docs/CBIOS.MAC
+/docs/FDD3000/*.png
+/docs/FDD3000/*.pdf
+/docs/FDD3000/*.html
+/docs/FDD3000/fuse_emulation_reference.md
+/docs/FDD3000/M397/
+/docs/FDD3000/FDD35_station_clone/*.pdf
+/docs/FDD3000/FDD35_station_clone/*.md
+!/docs/FDD3000/FDD35_station_clone/EMULATION_SPEC.md
+
+# Personal working files / ad-hoc test assets left in the repo root —
+# never meant to ship with a release (screenshots/scratch disks from
+# manual testing, personal notes, hardcoded-path convenience scripts).
+/boot1.bmp
+/typed1.bmp
+/typed2.bmp
+/jase_empty.dsk
+/jase_tst1.dsk
+/manual.txt
+/moje_skillsy.md
+/notakaka_IEC_8522.md
+/multiply.sh
+/multiply_bridge.sh
