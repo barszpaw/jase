@@ -8,6 +8,14 @@
 # modify anything -- read-only, safe to run anytime.
 #
 # Usage: tools/release_check.sh [--build]
+#
+# PROPOSED, not implemented (2026-12-01, user wants to sit with this
+# first before deciding): an opt-in --commit-and-push "message" mode
+# that runs all the checks above and, only if they all pass, commits and
+# pushes. Still something the user runs by hand each time, never
+# something that fires on its own -- a push is a visible, shared-state
+# action and should stay a deliberate choice in the moment, not an
+# automatic consequence of a script exiting 0.
 
 set -u
 cd "$(git rev-parse --show-toplevel)" || exit 1
