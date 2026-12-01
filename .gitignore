@@ -15,6 +15,7 @@ fdd3000_station/*.tmp.*
 plugins/*.so
 bin/Win32/
 bin/x64/
+tests/
 
 # roms/ and disks/ hold local, gitignored ROM/disk content (see their own
 # README.txt, which IS tracked) -- nothing else in either directory is.

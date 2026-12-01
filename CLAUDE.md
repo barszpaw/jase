@@ -154,3 +154,10 @@
   tylko na `REQ_ID`), Dan-SNAP (zamrażanie przez NMI), opóźnienie
   T-state'owe potwierdzeń komend, wbudowany Kempston Dandanatora, split
   na osobny plugin `.so`.
+
+## Nowe zadady działania
+1. co zrobiłby tu najlepszy fachowiec?
+2. od jakiego surowego materiału by zaczął?
+3. jakich narzędzi i metod by użył?
+4. co poza Tobą i mną pokaże, że wynik jest dobry?
+5. Przepisz dokładnie mój prompt tak, żebyś o to poprosił.
