@@ -23,17 +23,17 @@ public:
 
 	// Called the instant this state becomes current (replaces the old
 	// per-call-site enterRxPhase(Idle)/enterTxPhase(Idle) resets).
-	virtual void onEnter(IecDeviceEmulator& ctx, IecBus& bus) {}
+	virtual void onEnter(IecDeviceEmulator&, IecBus&) {}
 
 	// Edge-driven: the controller's own drive of CLK/DAT just changed
 	// (an OUT to Port C completed). ATN itself is handled centrally by
 	// the facade (IecDeviceEmulator), not here -- ATN overrides whatever
 	// a state is doing, which is a cross-cutting concern, not part of
 	// either role's own bit machinery.
-	virtual void onEdge(IecDeviceEmulator& ctx, IecBus& bus) {}
+	virtual void onEdge(IecDeviceEmulator&, IecBus&) {}
 
 	// Time-driven: called once per Z80 instruction regardless of edges,
 	// so timeout/hold-time transitions (EOI wait, ack hold, per-bit
 	// setup/valid) fire even with no bus change to react to.
-	virtual void onTick(IecDeviceEmulator& ctx, IecBus& bus, uint32_t deltaTstates) {}
+	virtual void onTick(IecDeviceEmulator&, IecBus&, uint32_t) {}
 };
