@@ -519,7 +519,7 @@ void Fdd3000::applyHostPaging(MemoryMap& memory)
 	}
 }
 
-void Fdd3000::onInstructionFetch(uint16_t pc, MemoryMap& memory, uint32_t tstates)
+void Fdd3000::onInstructionFetch(uint16_t pc, MemoryMap& memory, uint32_t)
 {
 	if (!enabled_) return;
 	lastHostPc_ = pc; // stashed for logLinkTrace()'s own hostPC column

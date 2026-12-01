@@ -50,7 +50,7 @@ bool FileMgr::loadSNA(const char* filename, MinZX* targetEmulator)
 	fseek(pf, 0, SEEK_END);
 	size_t filesize = ftell(pf);
 	if (filesize != SNA_48K_SIZE) {
-		WARN("FileMgr::loadSNA: bad size %u for file %s, should be %u", filesize, filename, SNA_48K_SIZE);
+		WARN("FileMgr::loadSNA: bad size %zu for file %s, should be %u", filesize, filename, SNA_48K_SIZE);
 		return false;
 	}
 	fseek(pf, 0, SEEK_SET);

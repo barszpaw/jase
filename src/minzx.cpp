@@ -1218,7 +1218,7 @@ static unsigned char wait_states[8] = { 6, 5, 4, 3, 2, 1, 0, 0 };
 // from paragraph which starts with "The 50 Hz interrupt is synchronized with..."
 // if you only read from https://worldofspectrum.org/faq/reference/48kreference.htm#Contention
 // without reading the previous paragraphs about line timings, it may be confusing.
-unsigned char delay_contention(uint16_t address, unsigned int tstates)
+unsigned char delay_contention(uint16_t, unsigned int tstates)
 {
 	// delay states one t-state BEFORE the first pixel to be drawn
 	tstates += 1;

@@ -77,7 +77,7 @@ void IecListenerState::enterAtnPresenceAck(IecDeviceEmulator& ctx, IecBus& bus)
 	}
 }
 
-void IecListenerState::onTick(IecDeviceEmulator& ctx, IecBus& bus, uint32_t deltaTstates)
+void IecListenerState::onTick(IecDeviceEmulator&, IecBus& bus, uint32_t deltaTstates)
 {
 	elapsed_ += deltaTstates;
 
