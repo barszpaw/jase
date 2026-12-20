@@ -359,6 +359,11 @@ void FujiNetZx::mailboxWrite(unsigned offset, uint8_t value)
 
 void FujiNetZx::mailboxRegWrite(uint8_t reg, uint8_t value)
 {
+	if (reg >= kRegCardArg && reg < kRegCardArg + kNumCardArgs) {
+		cardArg_[reg - kRegCardArg] = value;
+		refreshMailboxView();
+		return;
+	}
 	switch (reg) {
 	case kRegDevice: mbDevice_ = value; break;
 	case kRegCmd: mbCmd_ = value; break;
@@ -369,9 +374,47 @@ void FujiNetZx::mailboxRegWrite(uint8_t reg, uint8_t value)
 		if (value != 0 && value != mbAckSeq_)
 			sendMailboxTransaction(value);
 		break;
+	case kRegCardCmd: cardCmd_ = value; break;
+	case kRegCardSeq:
+		if (value != 0 && value != cmdSeq_)
+			handleCardCommand(value);
+		break;
 	default:
-		break; // FN_REG_BOOTLOCK/BOOTSEL_1/2 and platform (0x14+) registers: Phase 3+, not needed yet
+		break; // FN_REG_BOOTLOCK/BOOTSEL_1/2: not needed yet
 	}
+	refreshMailboxView();
+}
+
+// Unlike sendMailboxTransaction()'s FujiBus path, a card command never
+// leaves the card -- it's the RP2354B's own settings/reset logic, not the
+// ESP32-S3's -- so this completes synchronously, in the same call that
+// landed the triggering SEQ write (matching zxmail.inc's own MBCARD,
+// which busy-waits for FN_R_CMD_SEQ to echo and gets it near-instantly
+// on real hardware too).
+void FujiNetZx::handleCardCommand(uint8_t seq)
+{
+	switch (cardCmd_) {
+	case kCardCmdSettings: {
+		uint8_t setBits = cardArg_[0];
+		uint8_t clearBits = cardArg_[1];
+		settings_ = (uint8_t)((settings_ | setBits) & (uint8_t)~clearBits & (uint8_t)~forced_);
+		cmdErr_ = kCerrOk;
+		break;
+	}
+	case kCardCmdReset:
+		// Real hardware pulses /RESET and reboots into the target in
+		// cardArg_[0] (ZX_RESET_BASIC/CONFIG/STAGED). Acknowledged so
+		// MBCARD doesn't time out, but FujiNetZx doesn't yet trigger an
+		// actual Z80 reset here -- a real gap (the NMI menu's "Reset to
+		// BASIC"/"Reset to CONFIG" options silently do nothing useful),
+		// documented in docs/FujiNetZx/fujinet_zx_notes.md, not hidden.
+		cmdErr_ = kCerrOk;
+		break;
+	default:
+		cmdErr_ = kCerrBadCmd;
+		break;
+	}
+	cmdSeq_ = seq;
 	refreshMailboxView();
 }
 
@@ -392,6 +435,10 @@ void FujiNetZx::paintMailbox(uint8_t* dst) const
 	dst[kMbMagic1] = 'N';
 	dst[kMbProtoVer] = 1;
 	dst[kMbModel] = model_;
+	dst[kMbCmdSeq] = cmdSeq_;
+	dst[kMbCmdErr] = cmdErr_;
+	dst[kMbSettings] = settings_;
+	dst[kMbForced] = forced_;
 }
 
 void FujiNetZx::refreshMailboxView()
@@ -604,7 +651,7 @@ void FujiNetZx::onInstructionFetch(uint16_t pc, MemoryMap& memory, uint32_t tsta
 		// already read from the freshly paged-in window, unlike the LEAVE
 		// case below. Matches the real chip's own zx_m1_take() timing.
 		bool enter = (pc >= kTrapEntryLo && pc <= kTrapEntryHi)
-		          || (rst8On_ && pc == kTrapRst8);
+		          || (rst8Enabled() && pc == kTrapRst8);
 		if (enter) {
 			paged_ = true;
 			applyPaging(memory);
@@ -647,6 +694,16 @@ void FujiNetZx::onReset(bool hard)
 	mbRxLen_ = 0;
 	mbReplyData_.clear();
 	pendingSeq_ = 0;
+
+	// Card-command transaction state is session state too (same reasoning
+	// as the mailbox fields above). settings_/forced_ are deliberately NOT
+	// touched here -- real hardware keeps them in flash across a reset,
+	// and the whole point of this fix was a toggle that's supposed to
+	// stick (see handleCardCommand()'s own comment).
+	memset(cardArg_, 0, sizeof(cardArg_));
+	cardCmd_ = 0;
+	cmdSeq_ = 0;
+	cmdErr_ = 0;
 }
 
 std::string FujiNetZx::debugCommand(const std::vector<std::string>& toks)

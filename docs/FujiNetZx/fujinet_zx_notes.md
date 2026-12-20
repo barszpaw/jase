@@ -265,13 +265,53 @@ fujinet-dev.github.io, fujinet.atarisbit.net, ...) and its own ENTER/EDIT/BREAK 
 is the first genuinely interactive screen from the real application shown end-to-end through
 JASE, not just the placeholder ROM's one-shot bus test or the real ROM's static boot screen.
 
+### Phase 5 — the card-command register bank (FN_REG_CARD_ARG/CMD/SEQ)
+
+Found live, 2026-12-21, while using the real CONFIG app's "Card Settings" screen: every row
+("% statements", "ZX Printer port", "Kempston joystick", "SpectraNet") showed "Off" and ENTER
+never toggled any of them to "On". Root cause: `zxmail.inc`'s `MBCARD`/`MBCARD2` (used by both the
+real ROM's `%card` BASIC statement and the NMI menu's "Reset to BASIC"/"Reset to CONFIG") use a
+SEPARATE register bank from the FujiBus request/reply path (`FN_REG_CARD_ARG`=0x14 (8 bytes),
+`FN_REG_CARD_CMD`=0x1C, `FN_REG_CARD_SEQ`=0x1D) that `FujiNetZx` never implemented at all — writes
+there fell through to the mailbox's default case and were silently dropped, so `FN_R_CMD_SEQ`
+(0x423) never echoed and `FN_R_SETTINGS` (0x430) was never even painted (always read 0). Since
+`MBCARD` busy-waits (a bounded ~64K-iteration spin, not an infinite hang) for the echo and
+`CMD_CARD` doesn't check its error return before continuing, the symptom was a silent no-op, not
+a crash or a visible error — exactly matching "ENTER nie reaguje" (ENTER doesn't respond).
+
+Implemented `FujiNetZx::handleCardCommand()`, wired from `mailboxRegWrite()`'s new
+`kRegCardArg`/`kRegCardCmd`/`kRegCardSeq` handling: `ZX_CMD_SETTINGS` (arg0 bits to set, arg1 bits
+to clear) now actually updates `settings_`/paints `FN_R_SETTINGS`/`FN_R_FORCED`, and echoes
+`FN_R_CMD_SEQ`/`FN_R_CMD_ERR` so `MBCARD`'s wait loop completes immediately instead of timing out.
+`rst8Enabled()` (replacing the old hardcoded-`true` `rst8On_`) now reads the real `% statements`
+bit live, so turning it off through `%card`/CONFIG genuinely disables the RST8 trap.
+`settings_`/`forced_` default to `ZX_SET_DEFAULT` (0x07: RST8|ZXPRINTER|KEMPSTON, matching
+`zx_service.h`) at construction and **deliberately are NOT reset by `onReset()`** — real hardware
+keeps card settings in flash across a Z80 reset (the firmware's own `%card` comment: "kept in
+flash"), so a user's toggle has to survive a reset to be worth anything.
+
+`ZX_CMD_RESET` is acknowledged (so `MBCARD` doesn't time out) but doesn't yet trigger an actual
+Z80 reset — a known, documented remaining gap: the NMI menu's "Reset to BASIC"/"Reset to CONFIG"
+options will complete without error but won't actually do anything yet. Not implemented because it
+needs a different, already-fixed-in-Phase-1-but-unused-for-this mechanism (`Peripheral`'s
+`takeResetRequest()` hook) and wasn't what was reported; tracked as follow-up work, not hidden.
+
+**Verified directly against the mailbox registers** (not through blind CONFIG-menu-key guessing —
+navigating its "Card Settings" screen from a cold, bridge-disconnected boot turned out to need
+more exploration than this fix warranted): with the mailbox paged into slot1/slot2 (confirmed via
+`FUJINETZX` debug command), wrote `arg0=0x02, arg1=0x0D, cmd=ZX_CMD_SETTINGS(2), seq=1` directly to
+`0x1514/0x1515/0x151C/0x151D` (`MEM`/`POKE` debug commands) and read back `MEM 1430 2` → `0200`
+(settings=0x02 exactly as requested, forced=0x00) and `MEM 1423 2` → `0100` (CMD_SEQ echoed to 1,
+CMD_ERR=0) — confirms the register path, the bit math, and the painted fields are all correct.
+
 ## Not started / not scoped
 
 - SpectraNet compatibility mode (W5100 emulation) — explicitly out of scope, see "Architecture
   decisions".
-- Multi-slice mailbox replies, card-command registers (RESET/SETTINGS — `ZX_CMD_RESET`/
-  `ZX_CMD_SETTINGS` and `FN_REG_CARD_*` are parsed by the real ROM's `MBCARD` but `FujiNetZx`'s
-  own mailbox only implements the request/reply SEQ path, not these), the RST8 settings gate.
+- Multi-slice mailbox replies, the RST8 settings gate's own forced-off DIP-switch modeling
+  (`forced_` exists and is painted but no mechanism ever sets it away from 0 — no DIPs modeled).
+- `ZX_CMD_RESET` doesn't trigger an actual Z80 reset yet (Phase 5 — see above); `ZX_CMD_SETTINGS`
+  and the rest of the card-command register bank are implemented.
 - Any actual FujiNet application feature beyond `GET_ADAPTERCONFIG` and the CONFIG app's own host
   list (mount/TNFS/HTTP/etc.) — these all already work through the real `fujinet` backend with
   the existing mailbox implementation; none have been exercised yet, just not yet a priority.

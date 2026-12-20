@@ -144,6 +144,10 @@ private:
 	static const unsigned kMbMagic1 = 0x40A;   // 'N'
 	static const unsigned kMbProtoVer = 0x40B;
 	static const unsigned kMbModel = 0x420;    // FN_R_MODEL -- the ZX_MODEL_* the card detected
+	static const unsigned kMbCmdSeq = 0x423;   // FN_R_CMD_SEQ -- echoes kRegCardSeq once the command's done
+	static const unsigned kMbCmdErr = 0x424;   // FN_R_CMD_ERR
+	static const unsigned kMbSettings = 0x430; // FN_R_SETTINGS -- ZX_SET_* bits in force
+	static const unsigned kMbForced = 0x431;   // FN_R_FORCED -- DIP-forced-off bits (none modeled: always 0)
 	static const unsigned kMbRegBase1 = 0x500; // FN_H_REGSEL -- offset+regnum IS the register's address
 	static const unsigned kMbRegBase2 = 0x600; // FN_H_REGDATA -- "does the same", per fuji_mailbox.h's own comment
 	static const unsigned kMbTxBase = 0x700;   // FN_H_DATA -- append-only TX stream
@@ -156,6 +160,39 @@ private:
 	static const uint8_t kRegDataRst = 0x05;
 	static const uint8_t kRegRxSlice = 0x06;
 	static const uint8_t kRegSeq = 0x10;
+
+	// FN_REG_CARD_ARG/CMD/SEQ -- the "platform register" bank zxmail.inc's
+	// MBCARD/MBCARD2 use for card commands (ZX_CMD_RESET/ZX_CMD_SETTINGS),
+	// a SEPARATE path from kRegSeq's own FujiBus request/reply cycle above:
+	// MBCARD writes the args, then CMD, then a fresh SEQ, and busy-waits
+	// (a bounded ~64K-iteration spin, zxmail.inc's own MBCD1 loop) for
+	// FN_R_CMD_SEQ to echo it. Previously unimplemented entirely (the old
+	// "Phase 3+, not needed yet" default case below just dropped these
+	// writes silently) -- meaning MBCARD always timed out, so %card['s
+	// ENTER-to-toggle in the real CONFIG app, and the NMI menu's "Reset to
+	// BASIC/CONFIG", both appeared to do nothing. Found live, 2026-12-21:
+	// the CONFIG app's "Card Settings" screen showing every row stuck on
+	// "Off" (even "% statements", despite it demonstrably working) was the
+	// symptom -- FN_R_SETTINGS was never painted at all, reading 0.
+	static const uint8_t kRegCardArg = 0x14; // 0x14-0x1B: eight argument bytes
+	static const uint8_t kRegCardCmd = 0x1C;
+	static const uint8_t kRegCardSeq = 0x1D;
+	static const unsigned kNumCardArgs = 8;
+
+	// ZX_CMD_* -- FN_REG_CARD_CMD values.
+	static const uint8_t kCardCmdReset = 1;     // arg0 ZX_RESET_*: reset into it (NOT YET IMPLEMENTED, see handleCardCommand())
+	static const uint8_t kCardCmdSettings = 2;  // arg0 bits to set, arg1 bits to clear
+
+	// ZX_SET_* -- FN_R_SETTINGS/the %card statement's own bits.
+	static const uint8_t kSetRst8 = 0x01;        // % statements
+	static const uint8_t kSetZxPrinter = 0x02;   // not implemented (YAGNI) -- tracked but inert
+	static const uint8_t kSetKempston = 0x04;    // not implemented (YAGNI) -- tracked but inert
+	static const uint8_t kSetSpectraNet = 0x08;  // not implemented -- tracked but inert
+	static const uint8_t kSetDefault = (uint8_t)(kSetRst8 | kSetZxPrinter | kSetKempston); // ZX_SET_DEFAULT
+
+	// ZX_CERR_* -- FN_R_CMD_ERR values.
+	static const uint8_t kCerrOk = 0;
+	static const uint8_t kCerrBadCmd = 1;
 
 	static const uint8_t kMbStatusLink = 0x01; // FN_R_STATUS_LINK
 	static const uint8_t kMbStatusBusy = 0x02; // FN_R_STATUS_BUSY
@@ -190,6 +227,7 @@ private:
 	// loop might observe.
 	void mailboxWrite(unsigned offset, uint8_t value);
 	void mailboxRegWrite(uint8_t reg, uint8_t value);
+	void handleCardCommand(uint8_t seq);
 	void paintMailbox(uint8_t* dst) const;
 	void refreshMailboxView();
 
@@ -218,7 +256,13 @@ private:
 
 	uint8_t slotPage_[kNumSlots] = {}; // current page number per slot, see onReset()
 	bool paged_ = false;                // the window is in, internal ROM held off
-	bool rst8On_ = true;                 // ZX_SET_RST8 -- no settings/mailbox yet, so always on
+	// ZX_SET_DEFAULT at construction time only (matches real hardware:
+	// "kept in flash", i.e. a Z80/Spectrum reset does NOT revert a card
+	// setting the user toggled -- onReset() deliberately leaves these two
+	// alone, unlike the rest of the mailbox's session state below).
+	uint8_t settings_ = kSetDefault; // FN_R_SETTINGS
+	uint8_t forced_ = 0;              // FN_R_FORCED -- no DIP switches modeled, always 0
+	bool rst8Enabled() const { return (settings_ & kSetRst8) != 0; }
 
 	// out()/onMemoryWrite() never receive a MemoryMap&, so a page-select
 	// write can't call applyPaging() itself -- deferred to the very next
@@ -249,6 +293,15 @@ private:
 	uint16_t mbRxLen_ = 0;
 	std::vector<uint8_t> mbReplyData_;
 	uint8_t pendingSeq_ = 0; // which SEQ a reply-in-flight will complete
+
+	// Card-command state (kRegCardArg/Cmd/Seq) -- unlike the FujiBus path
+	// above, this never touches the network: MBCARD's own wait loop is
+	// bounded but still a real busy-wait, so handleCardCommand() completes
+	// synchronously, in the same onMemoryWrite() call that landed the SEQ.
+	uint8_t cardArg_[kNumCardArgs] = {};
+	uint8_t cardCmd_ = 0;
+	uint8_t cmdSeq_ = 0; // FN_R_CMD_SEQ
+	uint8_t cmdErr_ = 0; // FN_R_CMD_ERR
 
 	// The TCP socket to the mailbox's own backend (Phase 3: a real
 	// `fujinet` RS232 build; see connectTo()'s own comment).
