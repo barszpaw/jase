@@ -13,6 +13,7 @@
 import collections
 import os
 
+import tnfs
 import zxds
 from protocol import FT_DIRECTORY, FT_SCR, FT_SNA_48K, FT_SNA_128K, FT_TAP, \
     FT_Z80_48K, SCR_SIZE, SNA_48K_SIZE, SNA_128K_SIZE, SNA_128K_SIZE2, MAX_FILES
@@ -47,6 +48,41 @@ _PREFIX_SEP = "\x1f"
 # "0NLINE" would lose that comparison to a real local folder starting
 # with a lower digit (e.g. this project's own "007 Disassembler").
 ONLINE_DISPLAY_NAME = "!OnLine"
+
+# Sentinel cwd/path scheme for TNFS-backed browsing within "!OnLine" (see
+# tnfs.py's load_servers_cfg()) -- simpler than ONLINE's ZXDS encoding
+# since real TNFS directories are genuinely hierarchical (no flat-token/
+# synthetic-grouping dance needed). User's own idea, 2026-12-21: TNFS
+# servers are declared directly in servers.cfg ("file = tnfs://host[:port]
+# [/path]" instead of "config = <url>"), merged into the SAME "!OnLine"
+# root listing as the ZXDS ones -- no separate top-level directory. Shape:
+#   "tnfs:/<host[:port]>"     -- that server's configured root directory
+#   "tnfs:/<host[:port]>/a/b" -- deeper, "a/b" is the real TNFS path
+# A bare "tnfs:/" (host=None) never occurs here -- every value is built by
+# _online_list_entries() from a concrete servers.cfg entry.
+TNFS_ROOT = "tnfs:/"
+TNFS_FILE_PREFIX = "tnfs:file:"
+
+
+def _tnfs_encode(host, path):
+    return TNFS_ROOT + host + path
+
+
+def _tnfs_decode(cwd):
+    """"tnfs:/fujinet.pl/games/b" -> ("fujinet.pl", "/games/b")."""
+    rest = cwd[len(TNFS_ROOT):]
+    host, sep, path = rest.partition('/')
+    return (host, ('/' + path) if sep else '/')
+
+
+def _tnfs_up_path(host, path):
+    """Where ".." should go from this (host, path) -- the ONLINE root
+    once at this host's own configured root (every TNFS-backed
+    servers.cfg entry is reached FROM there, see _online_list_entries())."""
+    if path == '/':
+        return ONLINE_ROOT
+    parent = path.rsplit('/', 1)[0]
+    return _tnfs_encode(host, parent or '/')
 
 
 def _online_encode(server, token, prefix):
@@ -152,6 +188,13 @@ class VirtualSDCard:
             self.cwd = self.root if up is None else up
             self.list_entries()
             return True
+        if self.cwd.startswith(TNFS_ROOT):
+            if name != '..':
+                return False  # same as ONLINE -- CD_IX-only navigation
+            host, path = _tnfs_decode(self.cwd)
+            self.cwd = _tnfs_up_path(host, path)
+            self.list_entries()
+            return True
         target = os.path.dirname(self.cwd) if name == '..' else os.path.join(self.cwd, name)
         target = os.path.abspath(target)
         if target.startswith(self.root) and os.path.isdir(target):
@@ -174,7 +217,7 @@ class VirtualSDCard:
         # "online:" prefix) as its target -- that one DOES want the normal
         # local-path branch below, which is exactly what naturally happens
         # here since it fails the startswith() check.
-        if target.startswith(ONLINE_ROOT):
+        if target.startswith(ONLINE_ROOT) or target.startswith(TNFS_ROOT):
             self.cwd = target
         else:
             self.cwd = os.path.abspath(target)
@@ -200,13 +243,18 @@ class VirtualSDCard:
             # is -- showing the raw token here is a cosmetic shortcut, not
             # a functional gap (the breadcrumb is informational only).
             return token if token is not None else server
+        if self.cwd.startswith(TNFS_ROOT):
+            host, path = _tnfs_decode(self.cwd)
+            if path == '/':
+                return host
+            return os.path.basename(path) or host
         return os.path.basename(self.cwd) or '/'
 
     def resolve(self, path_or_name):
-        """Path (local, or an "online:file:..." reference -- see
-        local_path_for()) for a name/relative-path under cwd, or None if it
-        doesn't exist, isn't a file, or would escape the SD card root."""
-        if self.cwd.startswith(ONLINE_ROOT):
+        """Path (local, or an "online:file:..."/"tnfs:file:..." reference --
+        see local_path_for()) for a name/relative-path under cwd, or None if
+        it doesn't exist, isn't a file, or would escape the SD card root."""
+        if self.cwd.startswith(ONLINE_ROOT) or self.cwd.startswith(TNFS_ROOT):
             for entry in self.entries:
                 if entry.name == path_or_name and not entry.is_dir:
                     return entry.path
@@ -220,10 +268,11 @@ class VirtualSDCard:
         """Resolves an Entry.path value (as returned by resolve()/cd_ix()'s
         indexed entries) to a real, locally-openable filesystem path --
         pass-through for ordinary local files, download-and-cache (via
-        zxds.fetch_file()) for an "online:file:..." reference. The two
-        session.py call sites that used to open(entry.path, ...) directly
-        (Session.open_file(), GETINFO) now go through this instead, so
-        neither needs to know or care whether a file came from ONLINE."""
+        zxds.fetch_file()/tnfs.fetch_file()) for an "online:file:..."/
+        "tnfs:file:..." reference. The two session.py call sites that used
+        to open(entry.path, ...) directly (Session.open_file(), GETINFO)
+        now go through this instead, so neither needs to know or care
+        whether a file came from ONLINE or TNFS."""
         if not path:
             return None
         if path.startswith(ONLINE_FILE_PREFIX):
@@ -237,6 +286,16 @@ class VirtualSDCard:
             except Exception as e:
                 print(f"[ONLINE] download failed for {server}:{raw_path}: {e}")
                 return None
+        if path.startswith(TNFS_FILE_PREFIX):
+            if self.online_cache_dir is None:
+                return None
+            hostport, _, tnfs_path = path[len(TNFS_FILE_PREFIX):].partition(_PREFIX_SEP)
+            try:
+                host, port = tnfs.parse_host(hostport)
+                return tnfs.fetch_file(host, port, tnfs_path, self.online_cache_dir)
+            except Exception as e:
+                print(f"[TNFS] download failed for {hostport}:{tnfs_path}: {e}")
+                return None
         return path
 
     def list_entries(self):
@@ -249,6 +308,8 @@ class VirtualSDCard:
         trips back to us via OFREAD_IX/CD_IX/GETINFO)."""
         if self.cwd.startswith(ONLINE_ROOT):
             return self._online_list_entries()
+        if self.cwd.startswith(TNFS_ROOT):
+            return self._tnfs_list_entries()
         entries = []
         # A real "..", even at ROOT (which has no real parent -- its
         # target is just self.root, a harmless no-op self-loop). Found
@@ -288,24 +349,35 @@ class VirtualSDCard:
         return self.entries
 
     def _online_list_entries(self):
-        """ONLINE-backed listing for self.cwd: the server list (from
-        servers.cfg), a server's own ZXDS directory tree, or a level of
-        synthetic file-grouping within one of that tree's pages -- see
-        zxds.py. Network/parsing errors (including one server simply being
-        down) degrade to an empty listing rather than propagating -- a
-        half-broken online directory shouldn't be able to take down local
-        browsing, the connection, or any OTHER server's listing."""
+        """ONLINE-backed listing for self.cwd: the merged server list (from
+        servers.cfg's "config="/ZXDS and "file=tnfs://"/TNFS entries,
+        zxds.py and tnfs.py respectively), a ZXDS server's own directory
+        tree or synthetic file-grouping level, or (once a TNFS-backed
+        entry is picked) a hand-off into TNFS_ROOT-style browsing (see
+        _tnfs_list_entries()). Network/parsing errors (including one
+        server simply being down) degrade to an empty listing rather than
+        propagating -- a half-broken online directory shouldn't be able
+        to take down local browsing, the connection, or any OTHER
+        server's listing."""
         server, token, prefix = _online_decode(self.cwd)
 
         if server is None:
             entries = [Entry("..", True, FT_DIRECTORY, self.root)]
             try:
-                servers = zxds.load_servers()
+                zxds_servers = zxds.load_servers()
             except Exception as e:
-                print(f"[ONLINE] error loading servers.cfg: {e}")
-                servers = []
-            for name, _config_url in servers:
+                print(f"[ONLINE] error loading servers.cfg (zxds): {e}")
+                zxds_servers = []
+            for name, _config_url in zxds_servers:
                 entries.append(Entry(name, True, FT_DIRECTORY, _online_encode(name, None, ())))
+            try:
+                tnfs_servers = tnfs.load_servers_cfg()
+            except Exception as e:
+                print(f"[ONLINE] error loading servers.cfg (tnfs): {e}")
+                tnfs_servers = []
+            for name, host, port, path in tnfs_servers:
+                hostport = host if port == tnfs.TNFS_PORT else f"{host}:{port}"
+                entries.append(Entry(name, True, FT_DIRECTORY, _tnfs_encode(hostport, path)))
             self.entries = entries[:MAX_FILES]
             return self.entries
 
@@ -327,5 +399,29 @@ class VirtualSDCard:
             else:  # 'file'
                 path = ONLINE_FILE_PREFIX + server + _PREFIX_SEP + key[1]
             entries.append(Entry(name, is_dir, ft, path))
+        self.entries = entries[:MAX_FILES]
+        return self.entries
+
+    def _tnfs_list_entries(self):
+        """TNFS-backed listing for self.cwd: a real directory on one of the
+        TNFS hosts declared in servers.cfg's own "file = tnfs://..."
+        entries (see tnfs.py's load_servers_cfg()) -- reached only via a
+        servers.cfg entry picked from the merged ONLINE root
+        (_online_list_entries()), never directly. Same graceful-
+        degradation stance as _online_list_entries(): a down host or
+        network error collapses to an empty listing, never propagates."""
+        host, path = _tnfs_decode(self.cwd)
+        entries = [Entry("..", True, FT_DIRECTORY, _tnfs_up_path(host, path))]
+        try:
+            items = tnfs.list_dir(*tnfs.parse_host(host), path)
+        except Exception as e:
+            print(f"[TNFS] error listing {self.cwd}: {e}")
+            items = []
+        for name, is_dir, ft, full_path in items:
+            if is_dir:
+                entry_path = _tnfs_encode(host, full_path)
+            else:
+                entry_path = TNFS_FILE_PREFIX + host + _PREFIX_SEP + full_path
+            entries.append(Entry(name, is_dir, ft, entry_path))
         self.entries = entries[:MAX_FILES]
         return self.entries

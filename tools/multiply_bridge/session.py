@@ -10,7 +10,8 @@
 import struct
 
 import protocol as proto
-from virtual_sdcard import VirtualSDCard, ONLINE_ROOT, ONLINE_FILE_PREFIX
+from virtual_sdcard import VirtualSDCard, ONLINE_ROOT, ONLINE_FILE_PREFIX, \
+    TNFS_ROOT, TNFS_FILE_PREFIX
 from snapshot import Snapshot, parse_z80, parse_sna
 from tap import TapPlayer
 
@@ -100,7 +101,8 @@ def _handle_ls_relative(conn, session):
     entries = session.sdcard.list_entries()
     print(f"[LS_RELATIVE] {session.sdcard.cwd}: {len(entries)} entries")
     for index, entry in enumerate(entries):
-        is_online = entry.path.startswith(ONLINE_ROOT) or entry.path.startswith(ONLINE_FILE_PREFIX)
+        is_online = entry.path.startswith(ONLINE_ROOT) or entry.path.startswith(ONLINE_FILE_PREFIX) \
+            or entry.path.startswith(TNFS_ROOT) or entry.path.startswith(TNFS_FILE_PREFIX)
         conn.sendall(proto.encode_entry(entry.name, entry.ft, index, raw_case=is_online))
     conn.sendall(proto.encode_chapter_terminator(len(entries)))
 

@@ -44,9 +44,11 @@ def main() -> None:
     parser.add_argument('--tcp-port', type=int, default=9701)
     parser.add_argument('--basedir', required=True, help="directory to serve as the virtual SD card root")
     parser.add_argument('--online-cache', default=None,
-                         help="enable the online ONLINE/ directory (see zxds.py; requires the "
-                              "'requests' package) -- all servers listed in servers.cfg, downloads "
-                              "cached in this directory")
+                         help="enable the online !OnLine directory -- every server listed in "
+                              "servers.cfg, both ZXDS-backed ('config = <url>', see zxds.py; "
+                              "requires the 'requests' package) and TNFS-backed "
+                              "('file = tnfs://host[:port][/path]', see tnfs.py, stdlib only), "
+                              "downloads cached in this directory")
     args = parser.parse_args()
 
     print(f"=== Multiply Bridge v{VERSION} ===")
