@@ -10,6 +10,7 @@
 #include "Multiply.h"
 #include "SDI_8255.h"
 #include "Fdd3000.h"
+#include "FujiNetZx.h"
 #include <SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -218,6 +219,8 @@ void MinZX::init()
 	peripherals_.push_back(divide_);
 	sdi8255_ = new SDI_8255();
 	peripherals_.push_back(sdi8255_);
+	fujiNetZx_ = new FujiNetZx();
+	peripherals_.push_back(fujiNetZx_);
 
 	reset();
 }
