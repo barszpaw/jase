@@ -298,6 +298,41 @@ class VirtualSDCard:
                 return None
         return path
 
+    def peek_header(self, path, nbytes=38):
+        """First `nbytes` of the file at `path` (an Entry.path value)
+        WITHOUT downloading/caching the whole thing first -- GETINFO (see
+        session.py) only ever needs a handful of header bytes to
+        classify/preview a file, but fires on every cursor movement over
+        a file entry during casual browsing (confirmed live against the
+        real Multiply ROM) -- routing that through local_path_for()'s
+        full download would freeze the real hardware (busy-polling for
+        GETINFO's reply) for the whole transfer on every entry the
+        cursor merely passes over, not just the one actually loaded.
+        For a TNFS reference this reads directly off the wire
+        (tnfs.fetch_header(), one round trip); ZXDS/ONLINE references
+        and plain local files still go through the existing full
+        resolve+read path -- ZXDS has no comparably cheap partial fetch
+        through its file-redirector chain, and a local file read is
+        already effectively free."""
+        if not path:
+            return b''
+        if path.startswith(TNFS_FILE_PREFIX):
+            hostport, _, tnfs_path = path[len(TNFS_FILE_PREFIX):].partition(_PREFIX_SEP)
+            try:
+                host, port = tnfs.parse_host(hostport)
+                return tnfs.fetch_header(host, port, tnfs_path, nbytes)
+            except Exception as e:
+                print(f"[TNFS] header peek failed for {hostport}:{tnfs_path}: {e}")
+                return b''
+        local_path = self.local_path_for(path)
+        if not local_path:
+            return b''
+        try:
+            with open(local_path, 'rb') as f:
+                return f.read(nbytes)
+        except OSError:
+            return b''
+
     def list_entries(self):
         """Rebuilds and returns self.entries for self.cwd: ".." first
         (unless at root), then directories, then files -- matching

@@ -503,6 +503,42 @@ def fetch_file(host, port, tnfs_path, cache_dir):
         client.close()
 
 
+def fetch_header(host, port, tnfs_path, nbytes=38):
+    """First `nbytes` of tnfs_path, read directly off the wire -- NOT
+    cached, NOT a full download. GETINFO (see session.py) only ever
+    needs a handful of header bytes to classify/preview a file, but
+    fires on every cursor movement over a file entry during casual
+    browsing (confirmed live against the real Multiply ROM) -- routing
+    that through fetch_file()'s full download would freeze the real
+    hardware (which busy-polls for GETINFO's reply) for the whole
+    transfer on every entry the cursor merely passes over, not just the
+    one actually loaded. `nbytes` fits in one TnfsClient._read() call
+    (MAX_BLOCK=512), so this is one OPEN+READBLOCK+CLOSE round trip,
+    not the open-read-loop-close of a full download. Returns b'' on any
+    failure (short file, network error, ...) -- same degrade-quietly
+    stance as list_dir()/fetch_file()."""
+    try:
+        client = _connect(host, port)
+    except (TnfsError, OSError):
+        return b''
+    try:
+        fd = client._open(tnfs_path, FLAG_RDONLY)
+        try:
+            data = b''
+            while len(data) < nbytes:
+                chunk = client._read(fd)
+                if not chunk:
+                    break
+                data += chunk
+            return data[:nbytes]
+        finally:
+            client._close(fd)
+    except (TnfsError, OSError):
+        return b''
+    finally:
+        client.close()
+
+
 # -----------------------------------------------------------------------------
 # CLI -- manual browsing/download against any TNFS server, for testing this
 # module without a running bridge. Same shape as zxds.py's own CLI.
@@ -530,6 +566,12 @@ def _cli_get(args):
     print(path)
 
 
+def _cli_header(args):
+    host, port = parse_host(args.host)
+    data = fetch_header(host, port, args.tnfs_path, args.nbytes)
+    print(data.hex())
+
+
 def _main():
     import argparse
     parser = argparse.ArgumentParser(description="Manual TNFS client (see tnfs_browser.py for the full TUI).")
@@ -553,6 +595,12 @@ def _main():
     p_get.add_argument('tnfs_path')
     p_get.add_argument('outdir', nargs='?', default=None)
     p_get.set_defaults(func=_cli_get)
+
+    p_header = sub.add_parser('header', help="peek the first N bytes of a file (GETINFO's own fast path)")
+    p_header.add_argument('host', help="hostname or host:port")
+    p_header.add_argument('tnfs_path')
+    p_header.add_argument('nbytes', nargs='?', type=int, default=38)
+    p_header.set_defaults(func=_cli_header)
 
     args = parser.parse_args()
     args.func(args)

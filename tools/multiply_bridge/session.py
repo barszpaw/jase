@@ -236,15 +236,16 @@ def _handle_getinfo(conn, session):
         print(f"[GETINFO] {ix} out of range or a directory -- no reply (matches real firmware)")
         return
     entry = entries[ix]
-    local_path = session.sdcard.local_path_for(entry.path)
-    if not local_path:
+    # peek_header(), not local_path_for()+read(): GETINFO fires on every
+    # cursor movement over a file entry (confirmed live), so this must NOT
+    # pay a full download/cache cost per entry just to read 38 header
+    # bytes -- see peek_header()'s own comment (that was the real cause of
+    # the "freezes on header lookup" symptom reported live, 2026-12-21,
+    # once TNFS entries made the per-entry cost of a full download
+    # painfully visible).
+    data = session.sdcard.peek_header(entry.path, 38)
+    if not data:
         print(f"[GETINFO] {ix} ({entry.name!r}) failed to open/download -- no reply")
-        return
-    try:
-        with open(local_path, 'rb') as f:
-            data = f.read(38)
-    except OSError:
-        print(f"[GETINFO] {ix} ({entry.name!r}) failed to open -- no reply")
         return
     if entry.ft == proto.FT_TAP:
         # 11 bytes: [0]=SCR-embedded-in-TAP flag (SCRposTAP() on real
