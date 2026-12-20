@@ -148,6 +148,7 @@ static std::vector<std::string> settingsToArgs(const json& root)
 	const json& fujinetzx = jObj(periph, "fujinetzx");
 	flag(jBool(fujinetzx, "enabled"), "--fujinetzx");
 	valFlag(fujinetzx, "rom", "--fujinetzx-rom");
+	hostPort(fujinetzx, "bridgeHost", "bridgePort", "--fujinetzx-bridge");
 
 	const json& dbg = jObj(root, "debugging");
 	if (dbg.contains("debugPort") && !dbg["debugPort"].is_null()) {
@@ -222,7 +223,7 @@ static const char* const kKnownFlags[] = {
 	"--fdd3000-disk-a", "--fdd3000-disk-b", "--fdd3000-disk-c", "--fdd3000-disk-d",
 	"--fdd3000-bridge", "--fdd3000-serial1-port", "--fdd3000-serial2-port", "--fdd3000-monitor-port",
 	"--serial-auto-xon",
-	"--fujinetzx", "--fujinetzx-rom",
+	"--fujinetzx", "--fujinetzx-rom", "--fujinetzx-bridge",
 	"--debug-port", "--poke", "--pc", "--out", "--trace-port",
 	"--debug-instrtrace", "--debug-iectrace", "--debug-iotrace", "--debug-fdd3000-linktrace",
 	"--debug-fdd3000-wdtrace",
@@ -545,6 +546,13 @@ static void printUsage(const char* argv0)
 		"                         a multiple of 4096 bytes, up to 128K)\n"
 		"                         instead of the built-in placeholder;\n"
 		"                         implies --fujinetzx.\n"
+		"  --fujinetzx-bridge HOST:PORT  connect the mailbox's FujiBus/SLIP\n"
+		"                         client to a listener there (Phase 3: a\n"
+		"                         real `fujinet` RS232 build -- see\n"
+		"                         auto-memory project_jase_fujinet_zx.md);\n"
+		"                         implies --fujinetzx. Without this, every\n"
+		"                         mailbox transaction fails with\n"
+		"                         FN_ERR_NOLINK immediately.\n"
 		"\n"
 		"Debugging:\n"
 		"  --debug-port PORT      listen for the line-based debug protocol:\n"
@@ -989,6 +997,16 @@ int main(int argc, char *argv[])
 			minZX.getFujiNetZx()->setEnabled(true);
 			if (!minZX.getFujiNetZx()->loadRom(argv[++i]))
 				std::cerr << "--fujinetzx-rom: failed to load, falling back to the built-in placeholder" << std::endl;
+		}
+		else if (0 == strcmp(argv[i], "--fujinetzx-bridge") && i + 1 < argc) {
+			// Implies --fujinetzx, same reasoning as --multiply-bridge.
+			minZX.getFujiNetZx()->setEnabled(true);
+			char* arg = argv[++i];
+			char* colon = strrchr(arg, ':');
+			if (!colon) { std::cerr << "--fujinetzx-bridge expects HOST:PORT" << std::endl; continue; }
+			*colon = '\0';
+			if (!minZX.getFujiNetZx()->connectTo(arg, atoi(colon + 1)))
+				std::cerr << "--fujinetzx-bridge: failed to connect to " << arg << ":" << (colon + 1) << std::endl;
 		}
 		else if (0 == strcmp(argv[i], "--debug-instrtrace")) {
 			minZX.setInstrTraceEnabled(true);

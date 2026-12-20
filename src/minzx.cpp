@@ -372,6 +372,7 @@ void MinZX::update(uint8_t* screen)
 	advanceAutoType();
 	if (zifi_) zifi_->pump();
 	if (multiply_) multiply_->pump();
+	if (fujiNetZx_) fujiNetZx_->pump();
 	if (fdd3000_) fdd3000_->pumpSerial();
 	if (fdd3000_) fdd3000_->pumpMonitorSocket();
 

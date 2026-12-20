@@ -1,11 +1,99 @@
 #include "FujiNetZx.h"
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <utility>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <arpa/inet.h>
+#include <unistd.h>
+#include <fcntl.h>
 
 FujiNetZx::FujiNetZx()
 {
 	initPlaceholderRom();
 	onReset(true); // same defaults a power-on would set
+}
+
+FujiNetZx::~FujiNetZx()
+{
+	if (sockFd_ >= 0)
+		close(sockFd_);
+}
+
+// Same shape as ZiFi::connectTo(): a plain blocking connect() to get a
+// clear failure at startup, then non-blocking for every pump() afterward.
+bool FujiNetZx::connectTo(const char* host, int port)
+{
+	if (sockFd_ >= 0) {
+		close(sockFd_);
+		sockFd_ = -1;
+	}
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	if (fd < 0)
+		return false;
+	sockaddr_in addr{};
+	addr.sin_family = AF_INET;
+	addr.sin_port = htons((uint16_t)port);
+	if (inet_pton(AF_INET, host, &addr.sin_addr) != 1) {
+		close(fd);
+		return false;
+	}
+	if (connect(fd, (sockaddr*)&addr, sizeof(addr)) < 0) {
+		fprintf(stderr, "FujiNetZx: connect to %s:%d failed\n", host, port);
+		close(fd);
+		return false;
+	}
+	int one = 1;
+	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+	fcntl(fd, F_SETFL, O_NONBLOCK);
+	sockFd_ = fd;
+	lastHost_ = host;
+	lastPort_ = port;
+	printf("FujiNetZx: connected to %s:%d\n", host, port);
+	return true;
+}
+
+bool FujiNetZx::reconnect()
+{
+	if (lastHost_.empty() || lastPort_ <= 0)
+		return false;
+	txQueue_.clear();
+	rxBuf_.clear();
+	return connectTo(lastHost_.c_str(), lastPort_);
+}
+
+void FujiNetZx::pump()
+{
+	if (sockFd_ < 0)
+		return;
+
+	while (!txQueue_.empty()) {
+		ssize_t n = send(sockFd_, txQueue_.data(), txQueue_.size(), 0);
+		if (n > 0)
+			txQueue_.erase(txQueue_.begin(), txQueue_.begin() + n);
+		else
+			break; // EAGAIN or error -- try again next frame
+	}
+
+	uint8_t buf[2048];
+	for (;;) {
+		ssize_t n = recv(sockFd_, buf, sizeof(buf), 0);
+		if (n == 0) {
+			close(sockFd_);
+			sockFd_ = -1;
+			break;
+		}
+		if (n < 0)
+			break;
+		rxBuf_.insert(rxBuf_.end(), buf, buf + n);
+	}
+
+	std::vector<uint8_t> frame;
+	while (tryExtractSlipFrame(rxBuf_, frame))
+		handleReplyFrame(frame);
 }
 
 // Hand-assembled, clean-room (same idea as Dandanator::initPlaceholderRom()
@@ -130,12 +218,23 @@ uint8_t* FujiNetZx::pageWritePtr(uint8_t page)
 
 void FujiNetZx::composeBank(MemoryMap::Bank& bank, unsigned slotLo, unsigned slotHi)
 {
-	static const uint8_t kUnmapped[kSlotSize] = {}; // no page selected here in Phase 1 -- reads as zero
-	const uint8_t* lo = pageReadPtr(slotPage_[slotLo]);
-	const uint8_t* hi = pageReadPtr(slotPage_[slotHi]);
-	memcpy(bank.data, lo ? lo : kUnmapped, kSlotSize);
-	memcpy(bank.data + kSlotSize, hi ? hi : kUnmapped, kSlotSize);
+	copySlotInto(bank.data, slotPage_[slotLo]);
+	copySlotInto(bank.data + kSlotSize, slotPage_[slotHi]);
 	bank.isRom = true; // see onMemoryWrite()'s own comment for why writes are handled by hand instead
+}
+
+void FujiNetZx::copySlotInto(uint8_t* dst, uint8_t page) const
+{
+	static const uint8_t kUnmapped[kSlotSize] = {}; // no page selected here -- reads as zero
+	if (page == kPageMailbox) {
+		// Painted below by refreshMailboxView(), called right after
+		// composeBank() in applyPaging() -- this copy is just a safe
+		// placeholder for the rare instant between the two.
+		memcpy(dst, kUnmapped, kSlotSize);
+		return;
+	}
+	const uint8_t* src = pageReadPtr(page);
+	memcpy(dst, src ? src : kUnmapped, kSlotSize);
 }
 
 void FujiNetZx::applyPaging(MemoryMap& memory)
@@ -146,6 +245,7 @@ void FujiNetZx::applyPaging(MemoryMap& memory)
 	}
 	composeBank(bank0_, 0, 1);
 	composeBank(bank1_, 2, 3);
+	refreshMailboxView(); // paints the mailbox's live state, if any slot selects it
 	memory.mapPage(0, &bank0_);
 	memory.mapPage(1, &bank1_);
 	memory.setRomcsAsserted(true);
@@ -189,6 +289,10 @@ void FujiNetZx::onMemoryWrite(uint16_t addr, uint8_t value, MemoryMap& memory)
 		return;
 	unsigned slot = addr >> 12;
 	unsigned offset = addr & (kSlotSize - 1);
+	if (slotPage_[slot] == kPageMailbox) {
+		mailboxWrite(offset, value);
+		return;
+	}
 	uint8_t* wr = pageWritePtr(slotPage_[slot]);
 	if (!wr)
 		return; // ROM-backed slot: real hardware drops this write too
@@ -199,6 +303,258 @@ void FujiNetZx::onMemoryWrite(uint16_t addr, uint8_t value, MemoryMap& memory)
 	MemoryMap::Bank& bank = (slot < 2) ? bank0_ : bank1_;
 	unsigned bankOffset = (slot & 1) * kSlotSize + offset;
 	bank.data[bankOffset] = value;
+}
+
+// --- Phase 2: the mailbox protocol ------------------------------------
+
+void FujiNetZx::mailboxWrite(unsigned offset, uint8_t value)
+{
+	if (offset >= kMbRegBase1 && offset < kMbRegBase1 + 0x100) {
+		mailboxRegWrite((uint8_t)(offset - kMbRegBase1), value);
+		return;
+	}
+	if (offset >= kMbRegBase2 && offset < kMbRegBase2 + 0x100) {
+		mailboxRegWrite((uint8_t)(offset - kMbRegBase2), value); // "does the same", per fuji_mailbox.h
+		return;
+	}
+	if (offset >= kMbTxBase && offset < kMbTxBase + 0x100) {
+		if (mbTxStream_.size() < kFujiTxMax)
+			mbTxStream_.push_back(value);
+		return;
+	}
+	// The reply window (0x000-0x3FF) and status fields (0x400-0x4FF) are
+	// read-only from the Z80's own perspective -- same as a real ROM
+	// page, a write there is silently dropped.
+}
+
+void FujiNetZx::mailboxRegWrite(uint8_t reg, uint8_t value)
+{
+	switch (reg) {
+	case kRegDevice: mbDevice_ = value; break;
+	case kRegCmd: mbCmd_ = value; break;
+	case kRegNParam: mbNParam_ = value; break;
+	case kRegDataRst: mbTxStream_.clear(); break; // any value rewinds the TX stream
+	case kRegRxSlice: break; // Phase 2: single-slice replies only, see kMbReplySliceLen's own comment
+	case kRegSeq:
+		if (value != 0 && value != mbAckSeq_)
+			sendMailboxTransaction(value);
+		break;
+	default:
+		break; // FN_REG_BOOTLOCK/BOOTSEL_1/2 and platform (0x14+) registers: Phase 3+, not needed yet
+	}
+	refreshMailboxView();
+}
+
+void FujiNetZx::paintMailbox(uint8_t* dst) const
+{
+	memset(dst, 0x00, kSlotSize);
+	size_t n = mbReplyData_.size();
+	if (n > kMbReplySliceLen)
+		n = kMbReplySliceLen;
+	memcpy(dst, mbReplyData_.data(), n);
+	dst[kMbAckSeq] = mbAckSeq_;
+	dst[kMbStatusByte] = mbStatus_;
+	dst[kMbErr] = mbErr_;
+	dst[kMbReplyCmd] = mbReplyCmd_;
+	dst[kMbRxLenLo] = (uint8_t)(mbRxLen_ & 0xFF);
+	dst[kMbRxLenHi] = (uint8_t)(mbRxLen_ >> 8);
+	dst[kMbMagic0] = 'F';
+	dst[kMbMagic1] = 'N';
+	dst[kMbProtoVer] = 1;
+}
+
+void FujiNetZx::refreshMailboxView()
+{
+	if (sockFd_ >= 0)
+		mbStatus_ |= kMbStatusLink;
+	else
+		mbStatus_ &= (uint8_t)~kMbStatusLink;
+	for (unsigned slot = 0; slot < kNumSlots; slot++) {
+		if (slotPage_[slot] != kPageMailbox)
+			continue;
+		MemoryMap::Bank& bank = (slot < 2) ? bank0_ : bank1_;
+		paintMailbox(bank.data + (slot & 1) * kSlotSize);
+	}
+}
+
+// Parses the Z80-side TX stream (NPARAM x {1-byte size tag, LE value},
+// then the payload -- mirrors zxmail.inc's own MBPARB/MBPARW, a fact
+// about the wire layout, not copied code) and re-encodes it as a real
+// FujiBus/SLIP frame for pump() to send.
+void FujiNetZx::sendMailboxTransaction(uint8_t seq)
+{
+	std::vector<std::pair<uint8_t, uint32_t>> params;
+	size_t pos = 0;
+	bool malformed = false;
+	for (uint8_t i = 0; i < mbNParam_ && !malformed; i++) {
+		if (pos >= mbTxStream_.size()) { malformed = true; break; }
+		uint8_t size = mbTxStream_[pos++];
+		if (size != 1 && size != 2 && size != 4) { malformed = true; break; }
+		if (pos + size > mbTxStream_.size()) { malformed = true; break; }
+		uint32_t value = 0;
+		for (uint8_t b = 0; b < size; b++)
+			value |= (uint32_t)mbTxStream_[pos++] << (8 * b);
+		params.push_back(std::make_pair(size, value));
+	}
+
+	if (malformed) {
+		mbErr_ = kFujiErrBadFrame;
+		mbAckSeq_ = seq;
+		mbStatus_ &= (uint8_t)~kMbStatusBusy;
+		return;
+	}
+	if (sockFd_ < 0) {
+		mbErr_ = kFujiErrNoLink;
+		mbAckSeq_ = seq;
+		mbStatus_ &= (uint8_t)~kMbStatusBusy;
+		return;
+	}
+
+	const uint8_t* payload = mbTxStream_.data() + pos;
+	size_t payloadLen = mbTxStream_.size() - pos;
+	std::vector<uint8_t> frame = fujiBuildRequest(mbDevice_, mbCmd_, params, payload, payloadLen);
+	std::vector<uint8_t> slip = slipEncode(frame);
+	txQueue_.insert(txQueue_.end(), slip.begin(), slip.end());
+	pendingSeq_ = seq;
+	mbStatus_ |= kMbStatusBusy;
+}
+
+void FujiNetZx::handleReplyFrame(const std::vector<uint8_t>& frame)
+{
+	if (frame.size() < 6)
+		return; // too short to be a valid header -- drop
+	std::vector<uint8_t> z = frame;
+	z[4] = 0;
+	if (fujiChecksum(z.data(), z.size()) != frame[4])
+		return; // bad checksum -- drop
+	uint16_t length = (uint16_t)(frame[2] | (frame[3] << 8));
+	if (length != frame.size())
+		return; // length mismatch -- drop
+
+	uint8_t command = frame[1];
+	size_t pos = 6;
+	uint8_t desc = frame[5];
+	static const uint8_t kFieldSize[8] = {0, 1, 1, 1, 1, 2, 2, 4};
+	static const uint8_t kNumFields[8] = {0, 1, 2, 3, 4, 1, 2, 1};
+	// Skips any descriptor-encoded params (a real reply never carries
+	// any -- fb_reply_t is device+command+payload only -- but a general
+	// decoder has to walk the descriptor chain correctly regardless).
+	for (;;) {
+		unsigned code = desc & 0x07;
+		unsigned advance = (unsigned)kFieldSize[code] * kNumFields[code];
+		if (pos + advance > frame.size())
+			return; // malformed -- drop
+		pos += advance;
+		if (!(desc & 0x80))
+			break;
+		if (pos >= frame.size())
+			return;
+		desc = frame[pos++];
+	}
+
+	size_t payloadLen = frame.size() - pos;
+	if (payloadLen > kMbReplySliceLen)
+		payloadLen = kMbReplySliceLen; // Phase 2: single slice only
+
+	mbReplyData_.assign(frame.data() + pos, frame.data() + pos + payloadLen);
+	mbReplyCmd_ = command;
+	mbRxLen_ = (uint16_t)payloadLen;
+	mbErr_ = kFujiErrOk;
+	mbAckSeq_ = pendingSeq_;
+	mbStatus_ &= (uint8_t)~kMbStatusBusy;
+	refreshMailboxView();
+}
+
+bool FujiNetZx::tryExtractSlipFrame(std::vector<uint8_t>& buf, std::vector<uint8_t>& outFrame)
+{
+	for (;;) {
+		auto start = std::find(buf.begin(), buf.end(), kSlipEnd);
+		if (start == buf.end())
+			return false;
+		auto stop = std::find(start + 1, buf.end(), kSlipEnd);
+		if (stop == start + 1) {
+			buf.erase(buf.begin(), start + 1); // back-to-back ENDs: resync
+			continue;
+		}
+		if (stop == buf.end())
+			return false; // incomplete -- wait for more bytes
+		outFrame.clear();
+		for (auto it = start + 1; it != stop; ++it) {
+			if (*it == kSlipEsc && (it + 1) != stop) {
+				++it;
+				outFrame.push_back(*it == kSlipEscEnd ? kSlipEnd : kSlipEsc);
+			} else {
+				outFrame.push_back(*it);
+			}
+		}
+		buf.erase(buf.begin(), stop + 1);
+		return true;
+	}
+}
+
+uint8_t FujiNetZx::fujiChecksum(const uint8_t* data, size_t len)
+{
+	// A standard 8-bit additive checksum with carry fold -- the same
+	// family as the classic Internet checksum, not FujiNet-specific.
+	unsigned chk = 0;
+	for (size_t i = 0; i < len; i++) {
+		chk += data[i];
+		chk = (chk >> 8) + (chk & 0xFF);
+	}
+	return (uint8_t)(chk & 0xFF);
+}
+
+// One descriptor byte per parameter (size 1/2/4 -> code 0x01/0x05/0x07).
+// The wire format also allows packing several same-size params under one
+// descriptor (a run-length optimization), but any compliant decoder has
+// to accept both forms, so building the simple way is always valid --
+// matches how the reference Python client's own builder behaves too.
+std::vector<uint8_t> FujiNetZx::fujiBuildRequest(uint8_t device, uint8_t command,
+		const std::vector<std::pair<uint8_t, uint32_t>>& params,
+		const uint8_t* payload, size_t payloadLen)
+{
+	std::vector<uint8_t> descs, values;
+	for (size_t i = 0; i < params.size(); i++) {
+		uint8_t size = params[i].first;
+		uint8_t code = (size == 1) ? 0x01 : (size == 2) ? 0x05 : 0x07;
+		descs.push_back(code);
+		for (uint8_t b = 0; b < size; b++)
+			values.push_back((uint8_t)(params[i].second >> (8 * b)));
+	}
+	if (descs.empty())
+		descs.push_back(0x00);
+	for (size_t i = 0; i + 1 < descs.size(); i++)
+		descs[i] = (uint8_t)(descs[i] | 0x80);
+
+	std::vector<uint8_t> frame;
+	frame.push_back(device);
+	frame.push_back(command);
+	frame.push_back(0); // length lo, patched below
+	frame.push_back(0); // length hi
+	frame.push_back(0); // checksum, patched below
+	frame.insert(frame.end(), descs.begin(), descs.end());
+	frame.insert(frame.end(), values.begin(), values.end());
+	if (payload && payloadLen)
+		frame.insert(frame.end(), payload, payload + payloadLen);
+
+	frame[2] = (uint8_t)(frame.size() & 0xFF);
+	frame[3] = (uint8_t)(frame.size() >> 8);
+	frame[4] = fujiChecksum(frame.data(), frame.size());
+	return frame;
+}
+
+std::vector<uint8_t> FujiNetZx::slipEncode(const std::vector<uint8_t>& frame)
+{
+	std::vector<uint8_t> out;
+	out.push_back(kSlipEnd);
+	for (size_t i = 0; i < frame.size(); i++) {
+		uint8_t b = frame[i];
+		if (b == kSlipEnd) { out.push_back(kSlipEsc); out.push_back(kSlipEscEnd); }
+		else if (b == kSlipEsc) { out.push_back(kSlipEsc); out.push_back(kSlipEscEsc); }
+		else out.push_back(b);
+	}
+	out.push_back(kSlipEnd);
+	return out;
 }
 
 void FujiNetZx::onInstructionFetch(uint16_t pc, MemoryMap& memory, uint32_t tstates)
@@ -247,16 +603,36 @@ void FujiNetZx::onReset(bool hard)
 	slotPage_[3] = kRamPage;
 	paged_ = true; // Phase 1 simplification: boot straight into the stub ROM, see FujiNetZx.h
 	pendingApply_ = true; // picked up by the very next onInstructionFetch()
+
+	// Mailbox protocol session state doesn't survive either kind of
+	// reset -- no documented real-hardware fact says otherwise (unlike
+	// Fdd3000's host RAM), and a Z80 reset obviously interrupts whatever
+	// BASIC/% session was using it. The TCP connection itself is left
+	// alone (a CLI/debug-protocol concern, not a Z80-reset concern).
+	mbDevice_ = mbCmd_ = mbNParam_ = 0;
+	mbTxStream_.clear();
+	mbAckSeq_ = mbErr_ = mbReplyCmd_ = 0;
+	mbStatus_ = 0;
+	mbRxLen_ = 0;
+	mbReplyData_.clear();
+	pendingSeq_ = 0;
 }
 
 std::string FujiNetZx::debugCommand(const std::vector<std::string>& toks)
 {
 	if (toks.empty() || toks[0] != "FUJINETZX")
 		return std::string();
-	char out[160];
+	if (toks.size() >= 2 && toks[1] == "RECONNECT")
+		return reconnect() ? "OK" : "ERR not previously connected";
+	if (toks.size() >= 4 && toks[1] == "CONNECT")
+		return connectTo(toks[2].c_str(), atoi(toks[3].c_str())) ? "OK" : "ERR connect failed";
+	char out[220];
 	snprintf(out, sizeof(out),
-	         "OK enabled=%d paged=%d slot0=%02X slot1=%02X slot2=%02X slot3=%02X",
+	         "OK enabled=%d paged=%d slot0=%02X slot1=%02X slot2=%02X slot3=%02X "
+	         "link=%d device=%02X cmd=%02X ackseq=%02X status=%02X err=%02X rxlen=%u",
 	         enabled_ ? 1 : 0, paged_ ? 1 : 0,
-	         slotPage_[0], slotPage_[1], slotPage_[2], slotPage_[3]);
+	         slotPage_[0], slotPage_[1], slotPage_[2], slotPage_[3],
+	         sockFd_ >= 0 ? 1 : 0, mbDevice_, mbCmd_, mbAckSeq_, mbStatus_, mbErr_,
+	         (unsigned)mbRxLen_);
 	return out;
 }
