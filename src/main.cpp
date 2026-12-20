@@ -148,6 +148,7 @@ static std::vector<std::string> settingsToArgs(const json& root)
 	const json& fujinetzx = jObj(periph, "fujinetzx");
 	flag(jBool(fujinetzx, "enabled"), "--fujinetzx");
 	valFlag(fujinetzx, "rom", "--fujinetzx-rom");
+	valFlag(fujinetzx, "config", "--fujinetzx-config");
 	hostPort(fujinetzx, "bridgeHost", "bridgePort", "--fujinetzx-bridge");
 
 	const json& dbg = jObj(root, "debugging");
@@ -223,7 +224,7 @@ static const char* const kKnownFlags[] = {
 	"--fdd3000-disk-a", "--fdd3000-disk-b", "--fdd3000-disk-c", "--fdd3000-disk-d",
 	"--fdd3000-bridge", "--fdd3000-serial1-port", "--fdd3000-serial2-port", "--fdd3000-monitor-port",
 	"--serial-auto-xon",
-	"--fujinetzx", "--fujinetzx-rom", "--fujinetzx-bridge",
+	"--fujinetzx", "--fujinetzx-rom", "--fujinetzx-config", "--fujinetzx-bridge",
 	"--debug-port", "--poke", "--pc", "--out", "--trace-port",
 	"--debug-instrtrace", "--debug-iectrace", "--debug-iotrace", "--debug-fdd3000-linktrace",
 	"--debug-fdd3000-wdtrace",
@@ -546,6 +547,14 @@ static void printUsage(const char* argv0)
 		"                         a multiple of 4096 bytes, up to 128K)\n"
 		"                         instead of the built-in placeholder;\n"
 		"                         implies --fujinetzx.\n"
+		"  --fujinetzx-config PATH  the CONFIG image (pages 0x20-0x2F, a\n"
+		"                         multiple of 4096 bytes, up to 64K) the\n"
+		"                         real ROM's NMI menu runs for on-card\n"
+		"                         settings -- a separate image from the ROM\n"
+		"                         itself, baked into the real card's own\n"
+		"                         flash (fujinet-firmware's pico/roms/\n"
+		"                         config-zxspectrum.bin), not sent over the\n"
+		"                         network; implies --fujinetzx.\n"
 		"  --fujinetzx-bridge HOST:PORT  connect the mailbox's FujiBus/SLIP\n"
 		"                         client to a listener there (Phase 3: a\n"
 		"                         real `fujinet` RS232 build -- see\n"
@@ -997,6 +1006,11 @@ int main(int argc, char *argv[])
 			minZX.getFujiNetZx()->setEnabled(true);
 			if (!minZX.getFujiNetZx()->loadRom(argv[++i]))
 				std::cerr << "--fujinetzx-rom: failed to load, falling back to the built-in placeholder" << std::endl;
+		}
+		else if (0 == strcmp(argv[i], "--fujinetzx-config") && i + 1 < argc) {
+			minZX.getFujiNetZx()->setEnabled(true);
+			if (!minZX.getFujiNetZx()->loadConfig(argv[++i]))
+				std::cerr << "--fujinetzx-config: failed to load" << std::endl;
 		}
 		else if (0 == strcmp(argv[i], "--fujinetzx-bridge") && i + 1 < argc) {
 			// Implies --fujinetzx, same reasoning as --multiply-bridge.

@@ -200,10 +200,40 @@ bool FujiNetZx::loadRom(const char* path)
 	return true;
 }
 
+bool FujiNetZx::loadConfig(const char* path)
+{
+	FILE* pf = fopen(path, "rb");
+	if (pf == NULL) {
+		fprintf(stderr, "FujiNetZx::loadConfig: cannot open %s\n", path);
+		return false;
+	}
+	std::vector<uint8_t> buf;
+	uint8_t chunk[4096];
+	size_t n;
+	while ((n = fread(chunk, 1, sizeof(chunk), pf)) > 0)
+		buf.insert(buf.end(), chunk, chunk + n);
+	fclose(pf);
+	if (buf.empty() || (buf.size() % kSlotSize) != 0 || buf.size() > kConfigPages * kSlotSize) {
+		fprintf(stderr, "FujiNetZx::loadConfig: %s must be a nonzero multiple of %u bytes, up to %u\n",
+		        path, kSlotSize, kConfigPages * kSlotSize);
+		return false;
+	}
+	cfg_ = std::move(buf);
+	configPath_ = path;
+	printf("FujiNetZx::loadConfig: loaded %zu bytes (%zu pages) from %s\n",
+	       cfg_.size(), cfg_.size() / kSlotSize, path);
+	return true;
+}
+
 const uint8_t* FujiNetZx::pageReadPtr(uint8_t page) const
 {
 	if (page < kRomPages)
 		return &rom_[page * kSlotSize];
+	if (page >= kPageConfig && page < kPageConfig + kConfigPages) {
+		unsigned idx = page - kPageConfig;
+		unsigned offset = idx * kSlotSize;
+		return (offset + kSlotSize <= cfg_.size()) ? &cfg_[offset] : nullptr;
+	}
 	if (page == kRamPage)
 		return ram_;
 	return nullptr;
