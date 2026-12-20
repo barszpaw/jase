@@ -361,6 +361,7 @@ void FujiNetZx::paintMailbox(uint8_t* dst) const
 	dst[kMbMagic0] = 'F';
 	dst[kMbMagic1] = 'N';
 	dst[kMbProtoVer] = 1;
+	dst[kMbModel] = model_;
 }
 
 void FujiNetZx::refreshMailboxView()

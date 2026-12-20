@@ -64,6 +64,18 @@ public:
 	// placeholder is active -- same convention as Dandanator::getRomPath().
 	const std::string& getRomPath() const { return romPath_; }
 
+	// ZX_MODEL_UNKNOWN(0)/ZX_MODEL_48K(1)/ZX_MODEL_128K(2) -- the real card
+	// has to GUESS this indirectly (fingerprinting the host ROM's first
+	// bytes while briefly unpaged at boot, per zx_card.h's own boot_bytes[]
+	// logic). JASE already knows the machine type directly (MinZX::
+	// getMachine()) -- reporting it straight through FN_R_MODEL is the
+	// same observable contract without reimplementing the indirect trick
+	// a real card is forced to use for something it can't otherwise know.
+	// Called once from MinZX::init(), after construction. No +2A/+3 case:
+	// JASE doesn't model that paging (see project memory), so ZX_MODEL_
+	// PLUS3 is never reported.
+	void setMachineModel(uint8_t model) { model_ = model; refreshMailboxView(); }
+
 	// Phase 2: the mailbox's own TCP peer. A plain socket owned by this
 	// class, same shape as ZiFi's connectTo()/reconnect() -- "a separate
 	// process either way" (the real ESP32-S3's job stays entirely
@@ -115,6 +127,7 @@ private:
 	static const unsigned kMbMagic0 = 0x409;   // 'F' -- zxmail.inc's MBINIT checks this before trusting the mailbox
 	static const unsigned kMbMagic1 = 0x40A;   // 'N'
 	static const unsigned kMbProtoVer = 0x40B;
+	static const unsigned kMbModel = 0x420;    // FN_R_MODEL -- the ZX_MODEL_* the card detected
 	static const unsigned kMbRegBase1 = 0x500; // FN_H_REGSEL -- offset+regnum IS the register's address
 	static const unsigned kMbRegBase2 = 0x600; // FN_H_REGDATA -- "does the same", per fuji_mailbox.h's own comment
 	static const unsigned kMbTxBase = 0x700;   // FN_H_DATA -- append-only TX stream
@@ -182,6 +195,8 @@ private:
 	std::vector<uint8_t> rom_;    // kRomPages * kSlotSize bytes at most, pages 0x00-0x1F
 	uint8_t ram_[kSlotSize] = {}; // the one RAM page, 0xC0
 	std::string romPath_;
+
+	uint8_t model_ = 0; // ZX_MODEL_UNKNOWN until setMachineModel() is called
 
 	uint8_t slotPage_[kNumSlots] = {}; // current page number per slot, see onReset()
 	bool paged_ = false;                // the window is in, internal ROM held off

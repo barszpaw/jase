@@ -221,6 +221,11 @@ void MinZX::init()
 	peripherals_.push_back(sdi8255_);
 	fujiNetZx_ = new FujiNetZx();
 	peripherals_.push_back(fujiNetZx_);
+	// ZX_MODEL_48K=1, ZX_MODEL_128K=2 -- no ZX_MODEL_PLUS3(3) case, JASE
+	// doesn't model +2A/+3 paging (see FujiNetZx::setMachineModel()'s own
+	// comment for why this is read straight from MinZX instead of the
+	// real card's own indirect ROM-fingerprint guess).
+	fujiNetZx_->setMachineModel(machine_ == MachineType::Spectrum128K ? 2 : 1);
 
 	reset();
 }
