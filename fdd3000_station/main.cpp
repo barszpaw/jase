@@ -33,6 +33,7 @@
 
 #include "../src/FddStation.h"
 #include "../src/MonitorLink.h"
+#include "../src/SerialBridge.h"
 
 static FddStation g_station;
 
@@ -103,52 +104,15 @@ static Listener g_linkListener;
 static Listener g_debugListener;
 
 // WD2123 CH1/CH2 (src/Wd2123.h) -- test listeners, one TCP port per
-// channel. Only bound if a port was given on the command line (unlike
-// link/debug, which are mandatory). Byte-level: unlike pumpLinkSocket()'s
-// deliberate one-byte-per-call restriction (that one's guarding a SINGLE
-// shared latch against desync), each channel here has its own FIFO (see
-// Wd2123::popTxByte()/pushRxByte()), so draining everything available per
-// call is both safe and more efficient -- nothing to desync.
-static Listener g_serial1Listener;
-static Listener g_serial2Listener;
+// channel, via SerialBridge (src/SerialBridge.h -- see its own class
+// comment for why this is now shared with Fdd3000.cpp's own
+// Fdd3000::pumpSerial() instead of a second hand-rolled copy here). Only
+// bound if a port was given on the command line (unlike link/debug, which
+// are mandatory).
+static SerialBridge g_serial1Bridge;
+static SerialBridge g_serial2Bridge;
 static int g_serial1Port = 0;
 static int g_serial2Port = 0;
-
-// --serial-auto-xon (see src/Fdd3000.h's own comment for the full
-// rationale): off by default, mirrors the in-process side exactly.
-static bool g_serialAutoXon = false;
-static bool g_pendingAutoXon[2] = {false, false};
-
-static void pumpSerialSocket(Listener& listener, int ch, const char* label)
-{
-	bool wasConnected = listener.clientFd >= 0;
-	listener.acceptIfIdle(label);
-	if (listener.clientFd >= 0 && !wasConnected) {
-		g_station.serial().setCarrierPresent(ch, true);
-		if (g_serialAutoXon) g_pendingAutoXon[ch] = true;
-	}
-	if (listener.clientFd < 0) return;
-
-	if (g_pendingAutoXon[ch] && g_station.serial().isRxEnabled(ch)) {
-		g_station.serial().pushRxByte(ch, 0x11);
-		g_pendingAutoXon[ch] = false;
-	}
-
-	uint8_t buf[256];
-	ssize_t n = recv(listener.clientFd, buf, sizeof(buf), 0);
-	if (n == 0) { listener.dropClient(label); g_station.serial().setCarrierPresent(ch, false); g_pendingAutoXon[ch] = false; }
-	else if (n > 0) {
-		for (ssize_t i = 0; i < n; i++) g_station.serial().pushRxByte(ch, buf[i]);
-	}
-
-	uint8_t out[256];
-	size_t outLen = 0;
-	uint8_t b;
-	while (outLen < sizeof(out) && g_station.serial().popTxByte(ch, b)) out[outLen++] = b;
-	if (outLen > 0) {
-		if (send(listener.clientFd, out, outLen, 0) < 0) listener.dropClient(label);
-	}
-}
 
 // MonitorLink (src/MonitorLink.h) -- the standalone-process side of the
 // SAME headless-CP/M-console bridge Fdd3000's own setMonitorPort()/
@@ -158,7 +122,7 @@ static void pumpSerialSocket(Listener& listener, int ch, const char* label)
 // per-instruction hook off of, so "once per station instruction" is this
 // process's own equivalent of that cadence. Socket I/O itself stays
 // separate (pumpMonitorSocket(), once per batch), same split as
-// pumpSerialSocket() above.
+// g_serial1Bridge/g_serial2Bridge's own pump() above.
 static MonitorLink g_monitorLink;
 static Vt52ToAnsiFilter g_monitorVt52Filter; // see MonitorLink.h's own comment
 static Listener g_monitorListener;
@@ -613,7 +577,7 @@ int main(int argc, char** argv)
 		else if (a == "--serial1-port" && i + 1 < argc) g_serial1Port = atoi(argv[++i]);
 		else if (a == "--serial2-port" && i + 1 < argc) g_serial2Port = atoi(argv[++i]);
 		else if (a == "--monitor-port" && i + 1 < argc) g_monitorPort = atoi(argv[++i]);
-		else if (a == "--serial-auto-xon") g_serialAutoXon = true;
+		else if (a == "--serial-auto-xon") { g_serial1Bridge.setAutoXon(true); g_serial2Bridge.setAutoXon(true); }
 		else { fprintf(stderr, "unknown arg: %s (try --help)\n", a.c_str()); return 1; }
 	}
 
@@ -632,11 +596,11 @@ int main(int argc, char** argv)
 	fprintf(stderr, "fdd3000_station: link port %d, debug port %d\n", linkPort, debugPort);
 
 	if (g_serial1Port != 0) {
-		if (!g_serial1Listener.init(g_serial1Port)) { fprintf(stderr, "cannot listen on serial1 port %d\n", g_serial1Port); return 1; }
+		if (!g_serial1Bridge.listenOn(g_serial1Port, "serial1")) { fprintf(stderr, "cannot listen on serial1 port %d\n", g_serial1Port); return 1; }
 		fprintf(stderr, "fdd3000_station: serial1 (WD2123 CH1) port %d\n", g_serial1Port);
 	}
 	if (g_serial2Port != 0) {
-		if (!g_serial2Listener.init(g_serial2Port)) { fprintf(stderr, "cannot listen on serial2 port %d\n", g_serial2Port); return 1; }
+		if (!g_serial2Bridge.listenOn(g_serial2Port, "serial2")) { fprintf(stderr, "cannot listen on serial2 port %d\n", g_serial2Port); return 1; }
 		fprintf(stderr, "fdd3000_station: serial2 (WD2123 CH2) port %d\n", g_serial2Port);
 	}
 	if (g_monitorPort != 0) {
@@ -678,8 +642,8 @@ int main(int argc, char** argv)
 			}
 		}
 		pumpDebugSocket();
-		if (g_serial1Port != 0) pumpSerialSocket(g_serial1Listener, 0, "serial1");
-		if (g_serial2Port != 0) pumpSerialSocket(g_serial2Listener, 1, "serial2");
+		if (g_serial1Port != 0) g_serial1Bridge.pump(g_station.serial(), 0);
+		if (g_serial2Port != 0) g_serial2Bridge.pump(g_station.serial(), 1);
 		if (g_monitorPort != 0) pumpMonitorSocket();
 
 		if (!g_running) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); continue; }

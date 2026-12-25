@@ -3,6 +3,7 @@
 #include "MemoryMap.h"
 #include "FddStation.h"
 #include "MonitorLink.h"
+#include "SerialBridge.h"
 #include <cstdint>
 #include <string>
 
@@ -184,14 +185,14 @@ public:
 	void setWdTraceEnabled(bool on);
 	bool isWdTraceEnabled() const;
 
-	// WD2123 CH1/CH2 (src/Wd2123.h) as local TCP listeners -- in-process
-	// mode only (see pumpSerial()'s own comment on why bridge mode is a
-	// no-op here). channel: 0=CH1, 1=CH2. Same byte-level-shortcut
-	// transport fdd3000_station/main.cpp's own --serial1/2-port already
-	// uses against the SAME FddStation::serial() API -- this is the
-	// in-process side of that, not a different protocol.
+	// WD2123 CH1/CH2 (src/Wd2123.h) as local TCP listeners, via SerialBridge
+	// (src/SerialBridge.h) -- in-process mode only (see pumpSerial()'s own
+	// comment on why bridge mode is a no-op here). channel: 0=CH1, 1=CH2.
+	// Same SerialBridge transport fdd3000_station/main.cpp's own
+	// --serial1/2-port already uses against the SAME FddStation::serial()
+	// API -- this is the in-process side of that, not a different protocol.
 	bool setSerialPort(int channel, int port);
-	int getSerialPort(int channel) const { return (channel == 0 || channel == 1) ? serialPort_[channel] : 0; }
+	int getSerialPort(int channel) const { return (channel == 0 || channel == 1) ? serialBridge_[channel].port() : 0; }
 
 	// --serial-auto-xon: makes a connecting TCP client (telnet/nc/PuTTY's
 	// raw/telnet mode, none of which have PuTTY's own serial-mode XON/XOFF
@@ -203,7 +204,7 @@ public:
 	// hands-on-the-wire behavior (nothing arrives until a client
 	// genuinely sends XON) is what the 2026-11-27 WD2123 investigation
 	// actually needed to confirm this CBIOS's flow control is real.
-	void setSerialAutoXon(bool on) { serialAutoXon_ = on; }
+	void setSerialAutoXon(bool on) { serialAutoXon_ = on; serialBridge_[0].setAutoXon(on); serialBridge_[1].setAutoXon(on); }
 	bool isSerialAutoXon() const { return serialAutoXon_; }
 
 	// Call once per emulated frame (50Hz, same convention as ZiFi::pump()/
@@ -226,8 +227,6 @@ private:
 	void applyHostPaging(MemoryMap& memory);
 	void logLinkTrace(const char* direction, uint8_t value) const;
 	void stepStationForOneHostInstruction(uint32_t hostTstates);
-	void acceptSerialIfIdle(int channel);
-	void dropSerialClient(int channel);
 	void acceptMonitorIfIdle();
 	void dropMonitorClient();
 
@@ -284,18 +283,18 @@ private:
 
 	// WD2123 CH1/CH2 local TCP listeners -- see setSerialPort()/
 	// pumpSerial()'s own comments. Index 0=CH1, 1=CH2.
+	SerialBridge serialBridge_[2];
+
+	// MonitorLink local TCP listener -- see setMonitorPort()/
+	// pumpMonitorSocket()'s own comments. NOT a SerialBridge -- monitor
+	// drains into MonitorLink + a VT52 filter, not a Wd2123 channel (see
+	// SerialBridge.h's own class comment on this scoping decision).
 	struct SerialListener {
 		int listenFd = -1;
 		int clientFd = -1;
 	};
-	SerialListener serialListener_[2];
-	int serialPort_[2] = {0, 0};
-	bool serialAutoXon_ = false;
-	bool pendingAutoXon_[2] = {false, false}; // see setSerialAutoXon()'s own comment
+	bool serialAutoXon_ = false; // mirror of both serialBridge_[]'s own flag, for isSerialAutoXon()'s sake
 
-	// MonitorLink local TCP listener -- see setMonitorPort()/
-	// pumpMonitorSocket()'s own comments. Reuses the same SerialListener
-	// shape (listenFd/clientFd) since the accept/drop logic is identical.
 	MonitorLink monitorLink_;
 	SerialListener monitorListener_;
 	int monitorPort_ = 0;
