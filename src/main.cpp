@@ -38,6 +38,7 @@
 #include "imgui_impl_sdl2.h"
 #include "imgui_impl_sdlrenderer2.h"
 #include "OsdFont.h"
+#include "Tnfs.h"
 
 using json = nlohmann::json;
 
@@ -1295,6 +1296,21 @@ int main(int argc, char *argv[])
 	bool protoShowIndicators = true;
 	bool protoShowFps = false;
 
+	// PROTOTYPE: bigger/busier screen -- a TNFS remote browser (Tnfs.h,
+	// the SAME client class OsdMenu's own NETWORK > REMOTE already uses),
+	// to stress-test a scrollable, selectable, navigable list instead of
+	// just static checkboxes. F3 toggles it, independent of F2's OPTIONS
+	// screen. tnfs.markround.com:16 is a real public test server (plain
+	// TNFS default port 16) -- see project memory for prior verification
+	// against it.
+	bool showImguiRemoteBrowser = false;
+	Tnfs protoTnfs;
+	char protoHost[128] = "tnfs.markround.com";
+	int protoPort = 16;
+	std::vector<Tnfs::Entry> protoEntries;
+	std::string protoStatus;
+	bool protoStatusOk = true;
+
 	SDL_Event event;
 	bool running = true;
 	bool useLocktexture = false;
@@ -1348,6 +1364,13 @@ int main(int argc, char *argv[])
 			if (SDL_KEYDOWN == event.type && SDL_SCANCODE_F2 == event.key.keysym.scancode)
 			{
 				showImguiPrototype = !showImguiPrototype;
+				continue;
+			}
+			// F3: PROTOTYPE ImGui TNFS remote browser -- see top-of-file
+			// comment and showImguiRemoteBrowser's own declaration.
+			if (SDL_KEYDOWN == event.type && SDL_SCANCODE_F3 == event.key.keysym.scancode)
+			{
+				showImguiRemoteBrowser = !showImguiRemoteBrowser;
 				continue;
 			}
 			// F5 jumps straight into STORAGE (skips TopMenu entirely) --
@@ -1518,29 +1541,109 @@ int main(int argc, char *argv[])
 
 		// PROTOTYPE: drawn on top of the emulator's own texture, same
 		// composited frame -- see top-of-file comment.
-		if (showImguiPrototype)
+		if (showImguiPrototype || showImguiRemoteBrowser)
 		{
 			ImGui_ImplSDLRenderer2_NewFrame();
 			ImGui_ImplSDL2_NewFrame();
 			ImGui::NewFrame();
 
-			ImGui::Begin("OPTIONS (ImGui prototype -- F2 to close)", &showImguiPrototype);
-			static const char* kMachineNames[3] = { "48K", "TC2048", "128K" };
-			ImGui::Combo("Preferred Machine (next boot)", &protoMachineIdx, kMachineNames, 3);
-			ImGui::Checkbox("Turbosound (restart)", &protoTurboSound);
-			bool timexHires = minZX.isTimexVideo();
-			if (ImGui::Checkbox("Timex Hires", &timexHires)) minZX.setTimexVideo(timexHires);
-			bool pcKeys = minZX.isPcKeys();
-			if (ImGui::Checkbox("PC Keys", &pcKeys)) minZX.setPcKeys(pcKeys);
-			bool tapeFastload = minZX.isTapeFastload();
-			if (ImGui::Checkbox("Tape Fastload", &tapeFastload)) minZX.setTapeFastload(tapeFastload);
-			if (ImGui::Checkbox("Show Indicators", &protoShowIndicators)) osdMenu.setShowIndicators(protoShowIndicators);
-			if (ImGui::Checkbox("Show FPS", &protoShowFps)) osdMenu.setShowFps(protoShowFps);
-			bool autosave = osdMenu.isAutosaveSettings();
-			if (ImGui::Checkbox("Autosave Settings", &autosave)) osdMenu.setAutosaveSettings(autosave);
-			ImGui::Separator();
-			ImGui::TextDisabled("Preferred Machine/Turbosound/Show Indicators/Show\nFPS are prototype-local only (OsdMenu keeps those\nprivate) -- everything else above is live, real state.");
-			ImGui::End();
+			if (showImguiPrototype)
+			{
+				ImGui::Begin("OPTIONS (ImGui prototype -- F2 to close)", &showImguiPrototype);
+				static const char* kMachineNames[3] = { "48K", "TC2048", "128K" };
+				ImGui::Combo("Preferred Machine (next boot)", &protoMachineIdx, kMachineNames, 3);
+				ImGui::Checkbox("Turbosound (restart)", &protoTurboSound);
+				bool timexHires = minZX.isTimexVideo();
+				if (ImGui::Checkbox("Timex Hires", &timexHires)) minZX.setTimexVideo(timexHires);
+				bool pcKeys = minZX.isPcKeys();
+				if (ImGui::Checkbox("PC Keys", &pcKeys)) minZX.setPcKeys(pcKeys);
+				bool tapeFastload = minZX.isTapeFastload();
+				if (ImGui::Checkbox("Tape Fastload", &tapeFastload)) minZX.setTapeFastload(tapeFastload);
+				if (ImGui::Checkbox("Show Indicators", &protoShowIndicators)) osdMenu.setShowIndicators(protoShowIndicators);
+				if (ImGui::Checkbox("Show FPS", &protoShowFps)) osdMenu.setShowFps(protoShowFps);
+				bool autosave = osdMenu.isAutosaveSettings();
+				if (ImGui::Checkbox("Autosave Settings", &autosave)) osdMenu.setAutosaveSettings(autosave);
+				ImGui::Separator();
+				ImGui::TextDisabled("Preferred Machine/Turbosound/Show Indicators/Show\nFPS are prototype-local only (OsdMenu keeps those\nprivate) -- everything else above is live, real state.");
+				ImGui::End();
+			}
+
+			if (showImguiRemoteBrowser)
+			{
+				ImGui::SetNextWindowSize(ImVec2(1100, 700), ImGuiCond_FirstUseEver);
+				ImGui::Begin("NETWORK > REMOTE -- TNFS (ImGui prototype -- F3 to close)", &showImguiRemoteBrowser);
+
+				ImGui::BeginDisabled(protoTnfs.isConnected());
+				ImGui::SetNextItemWidth(400);
+				ImGui::InputText("Host", protoHost, sizeof(protoHost));
+				ImGui::SameLine();
+				ImGui::SetNextItemWidth(220);
+				ImGui::InputInt("Port", &protoPort);
+				ImGui::SameLine();
+				if (ImGui::Button("Connect"))
+				{
+					if (protoTnfs.connect(protoHost, (uint16_t)protoPort) && protoTnfs.list(protoEntries))
+					{
+						protoStatus = "Connected: " + std::string(protoHost);
+						protoStatusOk = true;
+					}
+					else
+					{
+						protoStatus = "Connect/list FAILED: " + std::string(protoHost);
+						protoStatusOk = false;
+						protoTnfs.disconnect();
+					}
+				}
+				ImGui::EndDisabled();
+
+				if (protoTnfs.isConnected())
+				{
+					ImGui::SameLine();
+					if (ImGui::Button("Disconnect"))
+					{
+						protoTnfs.disconnect();
+						protoEntries.clear();
+						protoStatus = "Disconnected";
+						protoStatusOk = true;
+					}
+					ImGui::Text("Path: %s", protoTnfs.cwdPath().c_str());
+
+					ImGui::BeginChild("tnfs_list", ImVec2(0, 560), true);
+					bool atRoot = (protoTnfs.cwdPath() == "/");
+					if (!atRoot && ImGui::Selectable("[..]"))
+					{
+						if (protoTnfs.cwd("..")) protoTnfs.list(protoEntries);
+					}
+					for (const auto& e : protoEntries)
+					{
+						std::string label = (e.isDir ? "[DIR] " : "      ") + e.name +
+							(e.isDir ? "" : " (" + std::to_string(e.size) + " bytes)");
+						if (ImGui::Selectable(label.c_str(), false, ImGuiSelectableFlags_AllowDoubleClick))
+						{
+							if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+							{
+								if (e.isDir)
+								{
+									if (protoTnfs.cwd(e.name)) protoTnfs.list(protoEntries);
+								}
+								else
+								{
+									std::string dest = "/tmp/jase_imgui_proto_" + e.name;
+									protoStatusOk = protoTnfs.getToFile(e.name, dest);
+									protoStatus = protoStatusOk ? "Downloaded to " + dest : "Download FAILED: " + e.name;
+								}
+							}
+						}
+					}
+					ImGui::EndChild();
+				}
+
+				if (!protoStatus.empty())
+				{
+					ImGui::TextColored(protoStatusOk ? ImVec4(0, 1, 1, 1) : ImVec4(1, 0.3f, 0.3f, 1), "%s", protoStatus.c_str());
+				}
+				ImGui::End();
+			}
 
 			ImGui::Render();
 			ImGui_ImplSDLRenderer2_RenderDrawData(ImGui::GetDrawData(), renderer);
