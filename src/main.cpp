@@ -37,6 +37,7 @@
 #include "imgui.h"
 #include "imgui_impl_sdl2.h"
 #include "imgui_impl_sdlrenderer2.h"
+#include "OsdFont.h"
 
 using json = nlohmann::json;
 
@@ -1188,6 +1189,99 @@ int main(int argc, char *argv[])
 	ImGui::GetIO().IniFilename = nullptr; // no imgui.ini -- this is a throwaway screen, not a real app
 	ImGui_ImplSDL2_InitForSDLRenderer(window, renderer);
 	ImGui_ImplSDLRenderer2_Init(renderer);
+
+	// PROTOTYPE: ZX Spectrum retro skin -- flat 8-color palette (matching
+	// OsdMenu.cpp's own kOsdBlack/kOsdWhiteBri/kOsdCyanBri constants, same
+	// black-box/white-text/cyan-selection look as the rest of JASE's own
+	// OSD) and zero rounding/anti-aliasing so it reads as "blocky 8-bit",
+	// not "modern app with a dark theme".
+	{
+		ImGuiStyle& style = ImGui::GetStyle();
+		style.WindowRounding = style.FrameRounding = style.ChildRounding =
+			style.PopupRounding = style.ScrollbarRounding = style.GrabRounding = style.TabRounding = 0.0f;
+		style.WindowBorderSize = style.FrameBorderSize = 1.0f;
+		style.AntiAliasedLines = false;
+		style.AntiAliasedFill = false;
+
+		const ImVec4 zxBlack(0.0f, 0.0f, 0.0f, 1.0f);
+		const ImVec4 zxWhite(1.0f, 1.0f, 1.0f, 1.0f);
+		const ImVec4 zxCyan(0.0f, 1.0f, 1.0f, 1.0f);
+		const ImVec4 zxCyanDim(0.0f, 0.4f, 0.4f, 1.0f);
+		ImVec4* colors = style.Colors;
+		colors[ImGuiCol_Text]           = zxWhite;
+		colors[ImGuiCol_WindowBg]       = zxBlack;
+		colors[ImGuiCol_ChildBg]        = zxBlack;
+		colors[ImGuiCol_PopupBg]        = zxBlack;
+		colors[ImGuiCol_Border]         = zxWhite;
+		colors[ImGuiCol_FrameBg]        = zxBlack;
+		colors[ImGuiCol_FrameBgHovered] = zxCyanDim;
+		colors[ImGuiCol_FrameBgActive]  = zxCyan;
+		colors[ImGuiCol_TitleBg]        = zxBlack;
+		colors[ImGuiCol_TitleBgActive]  = zxBlack;
+		colors[ImGuiCol_CheckMark]      = zxCyan;
+		colors[ImGuiCol_Button]         = zxBlack;
+		colors[ImGuiCol_ButtonHovered]  = zxCyanDim;
+		colors[ImGuiCol_ButtonActive]   = zxCyan;
+		colors[ImGuiCol_Header]         = zxCyan;
+		colors[ImGuiCol_HeaderHovered]  = zxCyanDim;
+		colors[ImGuiCol_HeaderActive]   = zxCyan;
+		colors[ImGuiCol_Separator]      = zxWhite;
+	}
+
+	// PROTOTYPE: bake JASE's own bitmap font (src/OsdFont.h -- the EXACT
+	// same glyph data OsdMenu.cpp's own drawText() already uses, same bit
+	// convention: bit (width-1-col) is the leftmost pixel) into a custom
+	// ImGui font atlas via AddCustomRectFontGlyph(), instead of ImGui's
+	// built-in proggy-clean font. Custom rect glyphs are appended to
+	// ImFont::Glyphs AFTER the built-in font's own glyphs during Build()
+	// (see ImFontAtlasBuildFinish() in imgui_draw.cpp), and
+	// BuildLookupTable() keeps the LAST glyph registered per codepoint --
+	// so our glyphs correctly shadow the built-in ones for the exact
+	// codepoints we supply (0x20-0x7E), with no visible trace of the
+	// built-in font ever appearing.
+	{
+		ImGuiIO& io = ImGui::GetIO();
+		ImFont* zxFont = io.Fonts->AddFontDefault();
+		const int kZxFontScale = 3;
+		struct PendingGlyph { int rectId; int glyphIndex; };
+		std::vector<PendingGlyph> pending;
+		for (int i = 0; i < kOsdFontCharCount; i++)
+		{
+			const OsdGlyph& g = kOsdFont[i];
+			int w = g.width * kZxFontScale;
+			int h = kOsdFontHeight * kZxFontScale;
+			int rectId = io.Fonts->AddCustomRectFontGlyph(
+				zxFont, (ImWchar)(kOsdFontFirstChar + i), w, h, (float)(w + kZxFontScale));
+			pending.push_back({ rectId, i });
+		}
+		io.Fonts->Build();
+		unsigned char* texPixels; int texW, texH;
+		io.Fonts->GetTexDataAsRGBA32(&texPixels, &texW, &texH);
+		for (const PendingGlyph& pg : pending)
+		{
+			const ImFontAtlasCustomRect* rect = io.Fonts->GetCustomRectByIndex(pg.rectId);
+			const OsdGlyph& g = kOsdFont[pg.glyphIndex];
+			for (int row = 0; row < kOsdFontHeight; row++)
+			{
+				uint8_t bits = g.rows[row];
+				for (int col = 0; col < g.width; col++)
+				{
+					bool on = 0 != (bits & (1 << (g.width - 1 - col)));
+					for (int sy = 0; sy < kZxFontScale; sy++)
+						for (int sx = 0; sx < kZxFontScale; sx++)
+						{
+							int px = rect->X + col * kZxFontScale + sx;
+							int py = rect->Y + row * kZxFontScale + sy;
+							unsigned char* p = texPixels + ((size_t)py * texW + px) * 4;
+							p[0] = p[1] = p[2] = 255; p[3] = on ? 255 : 0;
+						}
+				}
+			}
+		}
+		zxFont->FontSize = (float)(kOsdFontHeight * kZxFontScale);
+		io.FontDefault = zxFont;
+	}
+
 	bool showImguiPrototype = false;
 	// A few OPTIONS-screen rows wired straight to real, live state
 	// (Timex Hires/PC Keys/Tape Fastload/Autosave Settings -- same
