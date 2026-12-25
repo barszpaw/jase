@@ -607,14 +607,16 @@ static void printUsage(const char* argv0)
 		"                         Network > Remote list when the menu is open)\n"
 		"  F9                     Dandanator button (see --dandanator above;\n"
 		"                         also resets the Z80, like real hardware)\n"
-		"  F11                    HARD RESET (full power-cycle -- clears\n"
+		"  F10                    HARD RESET (full power-cycle -- clears\n"
 		"                         floating-bus port state and any\n"
 		"                         peripheral RAM documented to survive a\n"
 		"                         plain Z80 reset, e.g. FDD3000's interface\n"
 		"                         RAM; see RESET in --debug-port above for a\n"
 		"                         plain Z80 reset instead)\n"
-		"  Alt+F10                NMI (see --multiface1 above; matches\n"
-		"                         pico-spec-drewpo's own F10/Alt+F10 split)\n"
+		"  Alt+F10                NMI (see --multiface1 above)\n"
+		"  F11                    toggle fullscreen (SDL_WINDOW_FULLSCREEN_\n"
+		"                         DESKTOP -- borderless at desktop\n"
+		"                         resolution, no video mode switch)\n"
 		"  Esc                    quit (or back out of the on-screen menu,\n"
 		"                         if it's open)\n"
 		"  L                      toggle SDL_LockTexture() vs\n"
@@ -1186,24 +1188,41 @@ int main(int argc, char *argv[])
 				useLocktexture = !useLocktexture;
 				std::cout << "Using " << (useLocktexture ? "SDL_LockTexture() + memcpy()" : "SDL_UpdateTexture()") << std::endl;
 			}
-			// F11 = HARD RESET, Alt+F10 = NMI -- matches pico-spec-drewpo's
-			// own hotkey convention (Config.cpp: HK_HARD_RESET on plain
-			// F11, HK_NMI on Alt+F10; plain F10 there is volume, not
-			// reset) so muscle memory carries over between the two
-			// emulators. Genuinely calls hardReset() (not reset()) as of
-			// 2026-11-08 -- see MinZX::hardReset()'s own comment for what
-			// that actually changes (floating-bus ports[] + a peripheral-
-			// level onReset(true) hook, e.g. FDD3000's interface RAM).
-			if (SDL_KEYDOWN == event.type && SDL_SCANCODE_F11 == event.key.keysym.scancode)
-			{
-				minZX.hardReset();
-				std::cout << "HARD RESET" << std::endl;
-			}
+			// F10 = HARD RESET, Alt+F10 = NMI. F11 is deliberately freed up
+			// as a placeholder for a future fullscreen toggle (user,
+			// 2026-12-25) -- F11-for-fullscreen is the near-universal
+			// convention (browsers, VLC, most emulators), which beat out
+			// staying aligned with pico-spec-drewpo's own binding
+			// (Config.cpp: HK_HARD_RESET on plain F11, HK_NMI on Alt+F10,
+			// plain F10 there is volume). Genuinely calls hardReset() (not
+			// reset()) as of 2026-11-08 -- see MinZX::hardReset()'s own
+			// comment for what that actually changes (floating-bus ports[]
+			// + a peripheral-level onReset(true) hook, e.g. FDD3000's
+			// interface RAM).
 			if (SDL_KEYDOWN == event.type && SDL_SCANCODE_F10 == event.key.keysym.scancode
 				&& (event.key.keysym.mod & KMOD_ALT))
 			{
 				minZX.triggerNMI();
 				std::cout << "NMI" << std::endl;
+			}
+			else if (SDL_KEYDOWN == event.type && SDL_SCANCODE_F10 == event.key.keysym.scancode)
+			{
+				minZX.hardReset();
+				std::cout << "HARD RESET" << std::endl;
+			}
+			// F11 = fullscreen toggle. SDL_WINDOW_FULLSCREEN_DESKTOP (not
+			// plain SDL_WINDOW_FULLSCREEN) -- borderless at the current
+			// desktop resolution, no video mode switch, so it works the
+			// same regardless of what the window manager does with
+			// exclusive fullscreen. No extra viewport handling needed:
+			// the video blit already stretches to fill the render target
+			// (SDL_RenderCopy(renderer, texture, NULL, NULL) below), which
+			// tracks the window's size automatically.
+			if (SDL_KEYDOWN == event.type && SDL_SCANCODE_F11 == event.key.keysym.scancode)
+			{
+				bool isFullscreen = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
+				if (0 != SDL_SetWindowFullscreen(window, isFullscreen ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP))
+					std::cerr << "SDL_SetWindowFullscreen failed: " << SDL_GetError() << std::endl;
 			}
 			// F9 = Dandanator button. Real hardware resets the Z80 the
 			// instant the button is pressed (the ROM just changed out
