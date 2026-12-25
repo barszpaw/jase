@@ -18,8 +18,18 @@ CXXFLAGS ?= -std=c++17 -O2 -Wall -MMD -MP
 # nlohmann_json (settings.json loading, main.cpp): `sudo apt install
 # nlohmann-json3-dev` -- header-only, this just confirms it's present and
 # adds its -I if the package ever relocates it off the default system path.
-INCLUDES := -Iinclude -Iinclude/z80cpp $(shell pkg-config --cflags sdl2) $(shell pkg-config --cflags nlohmann_json)
+#
+# third_party/imgui/ (PROTOTYPE, claude/imgui-options-prototype branch
+# only -- see that branch's own commit): vendored verbatim from
+# ocornut/imgui tag v1.91.0 (core + SDL2/SDLRenderer2 backends), not
+# meant to survive onto main in this form.
+INCLUDES := -Iinclude -Iinclude/z80cpp -Ithird_party/imgui -Ithird_party/imgui/backends $(shell pkg-config --cflags sdl2) $(shell pkg-config --cflags nlohmann_json)
 LIBS     := $(shell pkg-config --libs sdl2) -ldl
+
+IMGUI_SRCS := third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp \
+              third_party/imgui/imgui_tables.cpp third_party/imgui/imgui_widgets.cpp \
+              third_party/imgui/backends/imgui_impl_sdl2.cpp third_party/imgui/backends/imgui_impl_sdlrenderer2.cpp
+IMGUI_OBJS := $(IMGUI_SRCS:.cpp=.o)
 
 # src/mame_z80/, src/mame_wd1772/ (BSD-3-Clause MAME ports): kept in the
 # tree for reference/future differential testing (see project memory),
@@ -82,8 +92,8 @@ dsk-browser: $(DSK_BROWSER_TARGET)
 
 raw2dsk: $(RAW2DSK_TARGET)
 
-$(TARGET): $(OBJS)
-	$(CXX) $(OBJS) -o $@ $(LIBS)
+$(TARGET): $(OBJS) $(IMGUI_OBJS)
+	$(CXX) $(OBJS) $(IMGUI_OBJS) -o $@ $(LIBS)
 
 $(STATION_TARGET): $(STATION_OBJS)
 	$(CXX) $(STATION_OBJS) -o $@ -lpthread
@@ -126,11 +136,13 @@ $(PLUGIN_KEMPSTON): $(PLUGIN_KEMPSTON_OBJS)
 	$(CXX) -shared $(PLUGIN_KEMPSTON_OBJS) -o $@ $(shell pkg-config --libs sdl2)
 
 -include $(DEPS)
+-include $(IMGUI_OBJS:.o=.d)
 -include $(PLUGIN_KEMPSTON_OBJS:.o=.d)
 -include fdd3000_station/main.d
 
 clean:
 	rm -f $(OBJS) $(DEPS) $(TARGET)
+	rm -f $(IMGUI_OBJS) $(IMGUI_OBJS:.o=.d)
 	rm -f $(PLUGIN_KEMPSTON_OBJS) $(PLUGIN_KEMPSTON_OBJS:.o=.d) $(PLUGIN_KEMPSTON)
 	rm -f fdd3000_station/main.o fdd3000_station/main.d $(STATION_TARGET)
 	rm -f tools/wd1772_write_test.o tools/wd1772_write_test.d $(WRITE_TEST_TARGET)

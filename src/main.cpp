@@ -28,6 +28,16 @@
 #include <cctype>
 #include <sys/stat.h>
 
+// PROTOTYPE (claude/imgui-options-prototype branch only -- see that
+// branch's own commit): feasibility check for replacing OsdMenu's own
+// hand-rolled per-mode enum/switch/render triplication with an immediate-
+// mode UI. Not meant to coexist with OsdMenu long-term -- this is a
+// throwaway side-by-side screen, F2 toggles it, OsdMenu itself is
+// untouched.
+#include "imgui.h"
+#include "imgui_impl_sdl2.h"
+#include "imgui_impl_sdlrenderer2.h"
+
 using json = nlohmann::json;
 
 // Helpers for settingsToArgs() below: nlohmann::json's own .value(key,
@@ -1170,6 +1180,27 @@ int main(int argc, char *argv[])
 
 	std::vector< unsigned char > pixels(texWidth * texHeight * 4, 0);
 
+	// PROTOTYPE: ImGui context on the SAME window/renderer JASE already
+	// owns -- no separate window, same composited frame. See the
+	// top-of-file comment for scope.
+	IMGUI_CHECKVERSION();
+	ImGui::CreateContext();
+	ImGui::GetIO().IniFilename = nullptr; // no imgui.ini -- this is a throwaway screen, not a real app
+	ImGui_ImplSDL2_InitForSDLRenderer(window, renderer);
+	ImGui_ImplSDLRenderer2_Init(renderer);
+	bool showImguiPrototype = false;
+	// A few OPTIONS-screen rows wired straight to real, live state
+	// (Timex Hires/PC Keys/Tape Fastload/Autosave Settings -- same
+	// getters/setters OsdMenu's own OPTIONS screen uses); the rest
+	// (Preferred Machine/Turbosound/Show Indicators/Show FPS) are
+	// prototype-local only, since OsdMenu keeps those private with no
+	// public getter -- wiring them for real would mean adding getters to
+	// OsdMenu.h just for this throwaway screen.
+	int protoMachineIdx = (int)minZX.getMachine();
+	bool protoTurboSound = minZX.isTurboSound();
+	bool protoShowIndicators = true;
+	bool protoShowFps = false;
+
 	SDL_Event event;
 	bool running = true;
 	bool useLocktexture = false;
@@ -1196,6 +1227,8 @@ int main(int argc, char *argv[])
 
 		while (SDL_PollEvent(&event))
 		{
+			ImGui_ImplSDL2_ProcessEvent(&event); // PROTOTYPE -- see top-of-file comment
+
 			if (SDL_QUIT == event.type)
 			{
 				if (!quitConfirmPending && minZX.getFdd3000()->isEnabled() &&
@@ -1214,6 +1247,13 @@ int main(int argc, char *argv[])
 			if (SDL_KEYDOWN == event.type && SDL_SCANCODE_F1 == event.key.keysym.scancode)
 			{
 				osdMenu.toggle();
+				continue;
+			}
+			// F2: PROTOTYPE ImGui OPTIONS-screen replica, independent of
+			// OsdMenu/F1 -- see top-of-file comment.
+			if (SDL_KEYDOWN == event.type && SDL_SCANCODE_F2 == event.key.keysym.scancode)
+			{
+				showImguiPrototype = !showImguiPrototype;
 				continue;
 			}
 			// F5 jumps straight into STORAGE (skips TopMenu entirely) --
@@ -1381,6 +1421,37 @@ int main(int argc, char *argv[])
 		}
 
 		SDL_RenderCopy(renderer, texture, NULL, NULL);
+
+		// PROTOTYPE: drawn on top of the emulator's own texture, same
+		// composited frame -- see top-of-file comment.
+		if (showImguiPrototype)
+		{
+			ImGui_ImplSDLRenderer2_NewFrame();
+			ImGui_ImplSDL2_NewFrame();
+			ImGui::NewFrame();
+
+			ImGui::Begin("OPTIONS (ImGui prototype -- F2 to close)", &showImguiPrototype);
+			static const char* kMachineNames[3] = { "48K", "TC2048", "128K" };
+			ImGui::Combo("Preferred Machine (next boot)", &protoMachineIdx, kMachineNames, 3);
+			ImGui::Checkbox("Turbosound (restart)", &protoTurboSound);
+			bool timexHires = minZX.isTimexVideo();
+			if (ImGui::Checkbox("Timex Hires", &timexHires)) minZX.setTimexVideo(timexHires);
+			bool pcKeys = minZX.isPcKeys();
+			if (ImGui::Checkbox("PC Keys", &pcKeys)) minZX.setPcKeys(pcKeys);
+			bool tapeFastload = minZX.isTapeFastload();
+			if (ImGui::Checkbox("Tape Fastload", &tapeFastload)) minZX.setTapeFastload(tapeFastload);
+			if (ImGui::Checkbox("Show Indicators", &protoShowIndicators)) osdMenu.setShowIndicators(protoShowIndicators);
+			if (ImGui::Checkbox("Show FPS", &protoShowFps)) osdMenu.setShowFps(protoShowFps);
+			bool autosave = osdMenu.isAutosaveSettings();
+			if (ImGui::Checkbox("Autosave Settings", &autosave)) osdMenu.setAutosaveSettings(autosave);
+			ImGui::Separator();
+			ImGui::TextDisabled("Preferred Machine/Turbosound/Show Indicators/Show\nFPS are prototype-local only (OsdMenu keeps those\nprivate) -- everything else above is live, real state.");
+			ImGui::End();
+
+			ImGui::Render();
+			ImGui_ImplSDLRenderer2_RenderDrawData(ImGui::GetDrawData(), renderer);
+		}
+
 		SDL_RenderPresent(renderer);
 
 		// Pace the loop off the audio queue's real depth, not a fixed
@@ -1445,6 +1516,11 @@ int main(int argc, char *argv[])
 	// this run doesn't need a manual save to survive the next launch.
 	if (osdMenu.isAutosaveSettings())
 		osdMenu.saveConfig();
+
+	// PROTOTYPE -- see top-of-file comment.
+	ImGui_ImplSDLRenderer2_Shutdown();
+	ImGui_ImplSDL2_Shutdown();
+	ImGui::DestroyContext();
 
 	SDL_DestroyRenderer(renderer);
 	SDL_DestroyWindow(window);
