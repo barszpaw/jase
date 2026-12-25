@@ -658,6 +658,15 @@ void MinZX::loadROM()
 		uint8_t romBuf[0x4000];
 		size_t elemsRead = fread(romBuf, 1, 0x4000, pf);
 		fclose(pf);
+		if (elemsRead != 0x4000) {
+			// A short read leaves the tail of romBuf as uninitialized stack
+			// garbage -- copying that into a ROM bank is strictly worse than
+			// the all-zero-memory case the fopen() check above guards
+			// against, so fail the same way rather than silently continuing.
+			fprintf(stderr, "FATAL: ROM file too short (expected 16384 bytes, got %zu): %s\n",
+				elemsRead, resolved.c_str());
+			exit(1);
+		}
 		memcpy(memory_.romBank(2 * i).data, romBuf, 0x2000);
 		memcpy(memory_.romBank(2 * i + 1).data, romBuf + 0x2000, 0x2000);
 	}
