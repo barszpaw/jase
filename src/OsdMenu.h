@@ -35,11 +35,12 @@ public:
 	void showWarning(const std::string& msg) { setStatus(msg, false); }
 
 	// The settings.json path peripheral/machine config screens read from
-	// and "RESET > SAVE CONFIG" writes to -- whatever --settings named,
-	// or "settings.json" (the repo-root template/reference file) if the
-	// process was started without one. main.cpp calls this once, right
-	// after parsing argv, before the main loop. A read-modify-write (not
-	// a from-scratch rebuild) -- see saveConfig() -- so this file's own
+	// and "RESET > SAVE CONFIG" writes to -- whatever --settings/--config
+	// named, or main.cpp's own defaultConfigPath() (a fixed, per-user XDG
+	// location, NOT the repo-root template) if the process was started
+	// without one. main.cpp calls this once, right after parsing argv,
+	// before the main loop. A read-modify-write (not a from-scratch
+	// rebuild) -- see saveConfig() -- so an explicitly-loaded file's own
 	// "_description"/"_examples" fields survive every save.
 	void setSettingsPath(const std::string& path) { settingsPath_ = path; }
 

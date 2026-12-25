@@ -13,6 +13,15 @@ save-back target (see `autosaveSettings` below). Reads better for a
 persistent per-peripheral config file that isn't the repo-root template,
 e.g. `./jase --config ~/fdd3000.json`.
 
+Neither flag given: JASE falls back to a fixed, per-user location —
+`$XDG_CONFIG_HOME/jase/settings.json`, or `~/.config/jase/settings.json`
+if that variable isn't set — creating the directory if it doesn't exist
+yet (same convention as fusex's own `compat_get_config_path()`). This is
+deliberately **not** the repo-root `settings.json` template: if it were,
+enabling `autosaveSettings` and launching `./jase` from inside this repo
+would silently overwrite the git-tracked file. The repo-root template is
+only ever loaded by an explicit `--settings`/`--config settings.json`.
+
 This expands the file into the exact same flags `--help` documents
 (`settingsToArgs()` in `src/main.cpp` — not a separate/parallel parsing
 path, so this file can never drift out of sync with real flag behavior),

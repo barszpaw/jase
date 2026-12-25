@@ -26,6 +26,7 @@
 #include <cstring>
 #include <strings.h>
 #include <cctype>
+#include <sys/stat.h>
 
 using json = nlohmann::json;
 
@@ -49,6 +50,33 @@ static const json& jObj(const json& j, const char* key)
 	static const json kEmpty = json::object();
 	if (!j.contains(key) || !j[key].is_object()) return kEmpty;
 	return j[key];
+}
+
+// Default --settings/--config target when NEITHER flag was passed on the
+// command line -- $XDG_CONFIG_HOME/jase/settings.json, falling back to
+// $HOME/.config/jase/settings.json, creating both directories if they
+// don't exist yet. Mirrors fusex's own compat_get_config_path() exactly
+// (XDG_CONFIG_HOME-or-~/.config, plus a per-app subdirectory) -- see
+// ~/src/fusex/compat/unix/paths.c. Deliberately NOT the repo-root
+// settings.json (that file stays a checked-in documentation template,
+// loaded only via an explicit --settings/--config) -- autosaving over a
+// git-tracked file just because `./jase` happened to be launched from
+// the repo root would be a nasty surprise (user, 2026-12-25).
+static std::string defaultConfigPath()
+{
+	const char* xdgConfigHome = getenv("XDG_CONFIG_HOME");
+	std::string base;
+	if (xdgConfigHome && xdgConfigHome[0])
+		base = xdgConfigHome;
+	else {
+		const char* home = getenv("HOME");
+		if (!home) return "settings.json"; // no $HOME at all -- same CWD fallback as before
+		base = std::string(home) + "/.config";
+	}
+	mkdir(base.c_str(), 0700); // ignore EEXIST, same as fusex's own compat_get_config_path()
+	std::string dir = base + "/jase";
+	mkdir(dir.c_str(), 0700);
+	return dir + "/settings.json";
 }
 
 // --settings PATH: reads a settings.json (see that file's own
@@ -357,6 +385,12 @@ static void printUsage(const char* argv0)
 		"                         save-back target; reads better for a\n"
 		"                         persistent per-peripheral config, e.g.\n"
 		"                         \"--config ~/fdd3000.json\".\n"
+		"                         Neither flag given: falls back to\n"
+		"                         $XDG_CONFIG_HOME/jase/settings.json (or\n"
+		"                         ~/.config/jase/settings.json), creating\n"
+		"                         that directory if needed -- NOT the\n"
+		"                         repo-root settings.json template, which\n"
+		"                         is only ever loaded by an explicit flag.\n"
 		"\n"
 		"Machine selection:\n"
 		"  --machine NAME         48k (default), tc2048, or 128k\n"
@@ -691,10 +725,11 @@ int main(int argc, char *argv[])
 	// Whatever --settings/--config named, so the OSD menu's "RESET > SAVE
 	// CONFIG" (see OsdMenu::setSettingsPath()) and the end-of-run autosave
 	// (see --autosave-settings below) write back to the SAME file this
-	// run was configured from, not always the repo-root template -- falls
-	// back to "settings.json" (that template's own name) if neither flag
-	// was passed, same default OsdMenu.h's own member uses.
-	std::string settingsJsonPath = "settings.json";
+	// run was configured from -- falls back to defaultConfigPath()'s own
+	// fixed, per-user XDG location if neither flag was passed, NOT the
+	// repo-root settings.json template (see defaultConfigPath()'s own
+	// comment for why).
+	std::string settingsJsonPath = defaultConfigPath();
 	for (int i = 1; i < argc; i++)
 	{
 		if ((0 == strcmp(argv[i], "--settings") || 0 == strcmp(argv[i], "--config")) && i + 1 < argc)
@@ -718,18 +753,20 @@ int main(int argc, char *argv[])
 	}
 	if (ownedArgs.empty())
 	{
-		// No EXPLICIT --settings PATH -- silently try the default
-		// "settings.json" in the current directory (the same file
-		// OsdMenu's own "RESET > SAVE CONFIG" and settingsJsonPath's own
-		// default both already assume) if it happens to exist, so
+		// No EXPLICIT --settings/--config PATH -- silently try
+		// defaultConfigPath()'s fixed per-user location (already resolved
+		// into settingsJsonPath above) if it happens to exist, so
 		// "configure once via the OSD menu, just relaunch later" actually
-		// works without remembering to type --settings by hand every
-		// time (user, 2026-11-01: "ustawienia fdd3000 nie zachowują się
-		// między uruchomieniami JASE"). Unlike an EXPLICIT --settings, a
-		// missing file here is simply not there (every fresh checkout
-		// starts with no peripherals enabled, same as always) and a
-		// malformed one is a warning, not a FATAL exit -- this path is a
-		// convenience default, not a user-requested, must-succeed load.
+		// works without remembering to type --settings/--config by hand
+		// every time (user, 2026-11-01: "ustawienia fdd3000 nie
+		// zachowują się między uruchomieniami JASE"), regardless of which
+		// directory JASE was launched from (2026-12-25: moved off the
+		// repo-root settings.json / CWD for exactly that reason). Unlike
+		// an EXPLICIT --settings/--config, a missing file here is simply
+		// not there yet (every first run starts with no peripherals
+		// enabled, same as always) and a malformed one is a warning, not
+		// a FATAL exit -- this path is a convenience default, not a
+		// user-requested, must-succeed load.
 		std::ifstream f(settingsJsonPath);
 		if (f)
 		{
