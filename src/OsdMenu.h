@@ -87,6 +87,31 @@ public:
 	void setShowIndicators(bool on) { showIndicators_ = on; }
 	void setShowFps(bool on) { showFps_ = on; }
 
+	// --autosave-settings/--no-autosave-settings (fusex's own
+	// autosave_settings, same idea: whatever the CURRENT run's settings
+	// ended up being -- CLI flags, --settings/--config, OSD toggles --
+	// gets written back to settingsPath_ on a clean exit, with no
+	// separate tracking of which source a value came from. Off by
+	// default, unlike fusex -- matches every other JASE behavior-changing
+	// flag's own "opt in" convention, and avoids silently overwriting a
+	// hand-edited settings/config file nobody asked to have rewritten.
+	void setAutosaveSettings(bool on) { autosaveSettings_ = on; }
+	bool isAutosaveSettings() const { return autosaveSettings_; }
+
+	// The read-modify-write that persists ALL current config into
+	// settingsPath_: machine.{machine,turbosound,timexHires,pcKeys},
+	// media.tapeFastload, ui.{showIndicators,showFps,autosaveSettings},
+	// and one peripherals.<name> object per peripheral (enabled +
+	// whatever paths/bridge targets it has -- read back from each
+	// peripheral's own getRomPath()/getDiskPath()/getBridgeHost()/
+	// getBridgePort(), see those classes). A plain nlohmann::json
+	// read+merge+dump(2), not a from-scratch rebuild, so unrelated keys
+	// (_description, _examples) survive untouched. Sets status_ with the
+	// result either way. Public: called both from OPTIONS > RESET > SAVE
+	// CONFIG (this class's own menu) and from main.cpp's end-of-run
+	// autosave (see isAutosaveSettings()).
+	void saveConfig();
+
 private:
 	enum class Mode { Closed, TopMenu, StorageMenu, FileBrowser, NetworkMenu, RemoteList, ProtoPicker, TextInput, RemoteBrowser, ZxKeyboard,
 	                   OptionsMenu, MachinePicker, ResetMenu, PeriphDetail, Fdd3000NewDiskFormat, Fdd3000DriveMenu };
@@ -160,7 +185,7 @@ private:
 	// Options screen toggles them immediately AND reads them back
 	// straight from MinZX for both display and saveConfig().
 	int optionsSel_ = 0;
-	static const int kOptionsItemCount = 7; // Preferred Machine, Turbosound, Timex Hires, PC Keys, Tape Fastload, Show Indicators, Show FPS
+	static const int kOptionsItemCount = 8; // Preferred Machine, Turbosound, Timex Hires, PC Keys, Tape Fastload, Show Indicators, Show FPS, Autosave Settings
 	int prefMachineIdx_ = 0; // 0=48k, 1=tc2048, 2=128k
 	bool prefTurboSound_ = false;
 	int machinePickerSel_ = 0;
@@ -168,6 +193,7 @@ private:
 	// ---- persistent HUD (2026-11-14) -- see renderHud()'s own comment ----
 	bool showIndicators_ = true;  // disk-activity LED, on by default (non-intrusive, matches real hardware)
 	bool showFps_ = false;        // short FPS readout, off by default (debug/performance info, not everyone wants it)
+	bool autosaveSettings_ = false; // see setAutosaveSettings()'s own comment
 
 	int resetSel_ = 0;
 	static const int kResetItemCount = 2; // Reset, Save Config
@@ -226,17 +252,8 @@ private:
 	void activateMachinePicker(); // Enter in MachinePicker
 	void activateReset();     // Enter in ResetMenu
 
-	// Settings.json path (see setSettingsPath()) and the read-modify-
-	// write that persists ALL current config into it: machine.{machine,
-	// turbosound,timexHires,pcKeys}, media.tapeFastload, and one
-	// peripherals.<name> object per peripheral (enabled + whatever
-	// paths/bridge targets it has -- read back from each peripheral's
-	// own getRomPath()/getDiskPath()/getBridgeHost()/getBridgePort(), see
-	// those classes). A plain nlohmann::json read+merge+dump(2), not a
-	// from-scratch rebuild, so unrelated keys (_description, _examples)
-	// survive untouched. Sets status_ with the result either way.
+	// Settings.json path, see setSettingsPath().
 	std::string settingsPath_ = "settings.json";
-	void saveConfig();
 
 	Action browseAction_ = Action::None;
 	std::string cwd_ = ".";

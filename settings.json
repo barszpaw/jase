@@ -1,5 +1,5 @@
 {
-  "_description": "Reference/template for every JASE CLI parameter (src/main.cpp), grouped the same way as --help's own sections. Not consumed by JASE itself (no --settings loader exists yet) -- hand values from here to the actual `./jase ...` invocation. null/false/[] means 'flag omitted'.",
+  "_description": "Reference/template for every JASE CLI parameter (src/main.cpp), grouped the same way as --help's own sections. Load with --settings/--config PATH (see docs/SETTINGS.md), or let JASE pick up ./settings.json automatically. null/false/[] means 'flag omitted'.",
 
   "machine": {
     "_description": "Machine selection -- must be decided before anything else; --machine picks the ROM that boots.",
@@ -8,6 +8,13 @@
     "turbosound": false,
     "timexHires": false,
     "pcKeys": false
+  },
+
+  "ui": {
+    "_description": "Persistent on-screen state and config-autosave behavior.",
+    "showIndicators": true,
+    "showFps": false,
+    "autosaveSettings": false
   },
 
   "media": {

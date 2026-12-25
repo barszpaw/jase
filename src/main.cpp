@@ -87,6 +87,7 @@ static std::vector<std::string> settingsToArgs(const json& root)
 	const json& ui = jObj(root, "ui");
 	flag(jBool(ui, "showIndicators"), "--show-indicators");
 	flag(jBool(ui, "showFps"), "--show-fps");
+	flag(jBool(ui, "autosaveSettings"), "--autosave-settings");
 
 	const json& media = jObj(root, "media");
 	valFlag(media, "tape", "--tape");
@@ -203,9 +204,9 @@ bool isLittleEndian()
 // typo like "--fdd3000-rm" previously produced no error at all.
 static const char* const kKnownFlags[] = {
 	"--help", "-h",
-	"--settings",
+	"--settings", "--config",
 	"--machine", "--rom", "--turbosound", "--timex-hires", "--pc-keys",
-	"--show-indicators", "--show-fps",
+	"--show-indicators", "--show-fps", "--autosave-settings", "--no-autosave-settings",
 	"--tape", "--load-tape", "--load-sna", "--load-z80", "--tape-fastload", "--dock-cartridge",
 	"--zifi",
 	"--multiface1", "--multiface1-rom",
@@ -342,12 +343,20 @@ static void printUsage(const char* argv0)
 		"Usage: " << argv0 << " [options]\n"
 		"\n"
 		"Config file:\n"
-		"  --settings PATH        load settings.json (see that file's own\n"
-		"                         \"_description\" fields) and expand it into\n"
-		"                         the exact same flags listed below -- an\n"
-		"                         explicit flag on the real command line\n"
-		"                         always overrides the matching settings.json\n"
-		"                         value.\n"
+		"  --settings PATH        load a settings JSON file (see\n"
+		"                         settings.json's own \"_description\" fields)\n"
+		"                         and expand it into the exact same flags\n"
+		"                         listed below -- an explicit flag on the\n"
+		"                         real command line always overrides the\n"
+		"                         matching settings.json value. This file\n"
+		"                         also becomes the target of OPTIONS >\n"
+		"                         AUTOSAVE SETTINGS and OSD's own RESET >\n"
+		"                         SAVE CONFIG (see --autosave-settings\n"
+		"                         below).\n"
+		"  --config PATH          alias for --settings -- same loader, same\n"
+		"                         save-back target; reads better for a\n"
+		"                         persistent per-peripheral config, e.g.\n"
+		"                         \"--config ~/fdd3000.json\".\n"
 		"\n"
 		"Machine selection:\n"
 		"  --machine NAME         48k (default), tc2048, or 128k\n"
@@ -386,6 +395,20 @@ static void printUsage(const char* argv0)
 		"                         same always-on-screen convention as\n"
 		"                         --show-indicators. Off by default; same\n"
 		"                         toggle lives in OPTIONS > SHOW FPS.\n"
+		"  --autosave-settings    on a clean exit, write the CURRENT settings\n"
+		"                         (CLI flags, --settings/--config, OSD\n"
+		"                         toggles -- whatever this run ended up\n"
+		"                         with, no separate tracking of source) back\n"
+		"                         to the --settings/--config file (or\n"
+		"                         \"settings.json\" if neither was passed) --\n"
+		"                         same read-modify-write OPTIONS > RESET >\n"
+		"                         SAVE CONFIG already does by hand, just\n"
+		"                         automatic. Off by default, unlike fusex's\n"
+		"                         own autosave_settings -- matches every\n"
+		"                         other JASE opt-in flag's own convention.\n"
+		"                         --no-autosave-settings turns it back off\n"
+		"                         for one run even if a loaded settings file\n"
+		"                         already set it on.\n"
 		"\n"
 		"Media:\n"
 		"  --tape PATH            stage a .tap/.tzx; LOAD \"\" loads it normally\n"
@@ -651,42 +674,46 @@ int main(int argc, char *argv[])
 			return 0;
 		}
 
-	// --settings PATH: expand into equivalent flags and splice them in
-	// right after argv[0], ahead of the real CLI args -- every parsing
-	// loop below is a plain left-to-right scan that keeps overwriting
-	// value flags and no-ops on repeated boolean flags, so putting the
-	// real args LAST means they always win over settings.json on any
-	// conflict. ownedArgs/argvStorage own the merged argument strings
-	// for the rest of main()'s lifetime; argc/argv are reassigned below,
-	// so every later argv[i] use in this function automatically sees
-	// the merged list.
+	// --settings PATH (alias: --config PATH, same thing under a name that
+	// reads better for a persistent per-peripheral config, e.g.
+	// "--config ~/fdd3000.json" -- see autosave-settings below for why
+	// that distinction actually matters now): expand into equivalent
+	// flags and splice them in right after argv[0], ahead of the real CLI
+	// args -- every parsing loop below is a plain left-to-right scan that
+	// keeps overwriting value flags and no-ops on repeated boolean flags,
+	// so putting the real args LAST means they always win over
+	// settings.json on any conflict. ownedArgs/argvStorage own the merged
+	// argument strings for the rest of main()'s lifetime; argc/argv are
+	// reassigned below, so every later argv[i] use in this function
+	// automatically sees the merged list.
 	std::vector<std::string> ownedArgs;
 	std::vector<char*> argvStorage;
-	// Whatever --settings named, so the OSD menu's "RESET > SAVE CONFIG"
-	// (see OsdMenu::setSettingsPath()) writes back to the SAME file this
+	// Whatever --settings/--config named, so the OSD menu's "RESET > SAVE
+	// CONFIG" (see OsdMenu::setSettingsPath()) and the end-of-run autosave
+	// (see --autosave-settings below) write back to the SAME file this
 	// run was configured from, not always the repo-root template -- falls
-	// back to "settings.json" (that template's own name) if --settings
-	// was never passed, same default OsdMenu.h's own member uses.
+	// back to "settings.json" (that template's own name) if neither flag
+	// was passed, same default OsdMenu.h's own member uses.
 	std::string settingsJsonPath = "settings.json";
 	for (int i = 1; i < argc; i++)
 	{
-		if (0 == strcmp(argv[i], "--settings") && i + 1 < argc)
+		if ((0 == strcmp(argv[i], "--settings") || 0 == strcmp(argv[i], "--config")) && i + 1 < argc)
 		{
 			std::ifstream f(argv[i + 1]);
 			if (!f) {
-				std::cerr << "FATAL: --settings: failed to open " << argv[i + 1] << std::endl;
+				std::cerr << "FATAL: " << argv[i] << ": failed to open " << argv[i + 1] << std::endl;
 				return 1;
 			}
 			json settings;
 			try {
 				f >> settings;
 			} catch (const json::parse_error& e) {
-				std::cerr << "FATAL: --settings: " << argv[i + 1] << ": " << e.what() << std::endl;
+				std::cerr << "FATAL: " << argv[i] << ": " << argv[i + 1] << ": " << e.what() << std::endl;
 				return 1;
 			}
 			ownedArgs = settingsToArgs(settings);
 			settingsJsonPath = argv[i + 1];
-			break; // only one --settings; first match wins
+			break; // only one --settings/--config; first match wins
 		}
 	}
 	if (ownedArgs.empty())
@@ -721,7 +748,7 @@ int main(int argc, char *argv[])
 		ownedArgs.insert(ownedArgs.begin(), argv[0]);
 		for (int i = 1; i < argc; i++)
 		{
-			if (0 == strcmp(argv[i], "--settings")) { i++; continue; } // drop the flag and its path, already consumed
+			if (0 == strcmp(argv[i], "--settings") || 0 == strcmp(argv[i], "--config")) { i++; continue; } // drop the flag and its path, already consumed
 			ownedArgs.push_back(argv[i]);
 		}
 		argvStorage.reserve(ownedArgs.size() + 1);
@@ -827,6 +854,10 @@ int main(int argc, char *argv[])
 			osdMenu.setShowIndicators(true);
 		else if (0 == strcmp(argv[i], "--show-fps"))
 			osdMenu.setShowFps(true);
+		else if (0 == strcmp(argv[i], "--autosave-settings"))
+			osdMenu.setAutosaveSettings(true);
+		else if (0 == strcmp(argv[i], "--no-autosave-settings"))
+			osdMenu.setAutosaveSettings(false);
 		else if (0 == strcmp(argv[i], "--multiface1"))
 			minZX.getMultiface()->setEnabled(true);
 		else if (0 == strcmp(argv[i], "--multiface1-rom") && i + 1 < argc) {
@@ -1368,6 +1399,15 @@ int main(int argc, char *argv[])
 			frames = 0;
 		}
 	}
+
+	// --autosave-settings (off by default -- see OsdMenu::
+	// setAutosaveSettings()'s own comment): the SAME read-modify-write
+	// OsdMenu::saveConfig() the OSD's own "RESET > SAVE CONFIG" row calls
+	// by hand, just invoked once more automatically here, on the way out
+	// of a normal (non-crash) exit, so a hotkey/menu toggle made during
+	// this run doesn't need a manual save to survive the next launch.
+	if (osdMenu.isAutosaveSettings())
+		osdMenu.saveConfig();
 
 	SDL_DestroyRenderer(renderer);
 	SDL_DestroyWindow(window);

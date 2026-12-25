@@ -8,6 +8,11 @@ sections. Load it with:
 ./jase --settings settings.json
 ```
 
+`--config PATH` is a plain alias for `--settings PATH` — same loader, same
+save-back target (see `autosaveSettings` below). Reads better for a
+persistent per-peripheral config file that isn't the repo-root template,
+e.g. `./jase --config ~/fdd3000.json`.
+
 This expands the file into the exact same flags `--help` documents
 (`settingsToArgs()` in `src/main.cpp` — not a separate/parallel parsing
 path, so this file can never drift out of sync with real flag behavior),
@@ -43,6 +48,17 @@ loads, so changing it mid-session isn't possible.
 | `turbosound` | bool | `--turbosound` | Two AY-3-8912 chips instead of one (NedoPC convention: write `0xFF`/`0xFE` to `0xFFFD` to pick chip A/B). Replaces the single-chip AY outright, not an addition |
 | `timexHires` | bool | `--timex-hires` | Enables the Timex SCLD video mode register (port `0xFF`, modes 0-2/6) on **any** `machine`, not just `tc2048` |
 | `pcKeys` | bool | `--pc-keys` | Type Spectrum punctuation directly from the matching PC key via Symbol Shift, instead of holding Symbol Shift yourself. Off by default (unmodified keyboard matrix matches real hardware) |
+
+## `ui`
+
+Persistent on-screen state and config-autosave behavior — also toggleable
+live from the OSD's own OPTIONS screen.
+
+| Key | Type | CLI flag | Notes |
+|---|---|---|---|
+| `showIndicators` | bool | `--show-indicators` | Persistent disk-activity LED, bottom-right corner. On by default |
+| `showFps` | bool | `--show-fps` | Short "NN FPS" readout, top-right corner. Off by default |
+| `autosaveSettings` | bool | `--autosave-settings` / `--no-autosave-settings` | On a clean exit, write the CURRENT settings (CLI flags, `--settings`/`--config`, OSD toggles — whatever this run ended up with) back to the `--settings`/`--config` file, same read-modify-write `OPTIONS > RESET > SAVE CONFIG` already does by hand. Off by default — unlike fusex's own `autosave_settings`, which is on by default; JASE keeps every behavior-changing flag opt-in. `--no-autosave-settings` forces it back off for one run even if the loaded file already set it on |
 
 ## `media`
 

@@ -207,6 +207,7 @@ void OsdMenu::activateOptions()
 		case 4: minZX_->setTapeFastload(!minZX_->isTapeFastload()); break; // live
 		case 5: showIndicators_ = !showIndicators_; break; // live, this class's own state
 		case 6: showFps_ = !showFps_; break;               // live, this class's own state
+		case 7: autosaveSettings_ = !autosaveSettings_; break; // live, this class's own state
 	}
 }
 
@@ -573,6 +574,12 @@ void OsdMenu::startHostPortField(const std::string& label, const std::string& in
 }
 
 // ---- RESET > SAVE CONFIG: settings.json read-modify-write --------------
+//
+// Two callers: this menu row (manual, any time), and main.cpp's own
+// end-of-run autosave (only if isAutosaveSettings(), right after the main
+// loop exits normally) -- same function either way, see
+// setAutosaveSettings()'s own comment in OsdMenu.h for why there's no
+// separate "what actually changed" tracking.
 
 static json jopt(const std::string& s) { return s.empty() ? json(nullptr) : json(s); }
 static json joptPort(int v) { return v == 0 ? json(nullptr) : json(v); }
@@ -591,6 +598,7 @@ void OsdMenu::saveConfig()
 	j["media"]["tapeFastload"] = minZX_->isTapeFastload();
 	j["ui"]["showIndicators"] = showIndicators_;
 	j["ui"]["showFps"] = showFps_;
+	j["ui"]["autosaveSettings"] = autosaveSettings_;
 
 	Multiface* mf = minZX_->getMultiface();
 	j["peripherals"]["multiface1"]["enabled"] = mf->isEnabled();
@@ -1489,6 +1497,7 @@ void OsdMenu::render(uint8_t* pixels, int texW, int texH)
 			std::string("TAPE FASTLOAD: ") + (minZX_->isTapeFastload() ? "ON" : "OFF"),
 			std::string("SHOW INDICATORS: ") + (showIndicators_ ? "ON" : "OFF"),
 			std::string("SHOW FPS: ") + (showFps_ ? "ON" : "OFF"),
+			std::string("AUTOSAVE SETTINGS: ") + (autosaveSettings_ ? "ON" : "OFF"),
 		};
 		renderSimpleList(pixels, texW, texH, "OPTIONS", items, optionsSel_,
 			statusFramesLeft_ > 0 ? status_ : "", statusOk_);
