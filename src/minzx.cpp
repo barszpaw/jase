@@ -10,6 +10,7 @@
 #include "Multiply.h"
 #include "SDI_8255.h"
 #include "Fdd3000.h"
+#include "FujiNetZx.h"
 #include <SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -218,6 +219,13 @@ void MinZX::init()
 	peripherals_.push_back(divide_);
 	sdi8255_ = new SDI_8255();
 	peripherals_.push_back(sdi8255_);
+	fujiNetZx_ = new FujiNetZx();
+	peripherals_.push_back(fujiNetZx_);
+	// ZX_MODEL_48K=1, ZX_MODEL_128K=2 -- no ZX_MODEL_PLUS3(3) case, JASE
+	// doesn't model +2A/+3 paging (see FujiNetZx::setMachineModel()'s own
+	// comment for why this is read straight from MinZX instead of the
+	// real card's own indirect ROM-fingerprint guess).
+	fujiNetZx_->setMachineModel(machine_ == MachineType::Spectrum128K ? 2 : 1);
 
 	reset();
 }
@@ -369,6 +377,7 @@ void MinZX::update(uint8_t* screen)
 	advanceAutoType();
 	if (zifi_) zifi_->pump();
 	if (multiply_) multiply_->pump();
+	if (fujiNetZx_) fujiNetZx_->pump();
 	if (fdd3000_) fdd3000_->pumpSerial();
 	if (fdd3000_) fdd3000_->pumpMonitorSocket();
 

@@ -553,6 +553,10 @@ public:
 	// after init() constructs it, for --fdd3000/--fdd3000-rom.
 	class Fdd3000* getFdd3000() const { return fdd3000_; }
 
+	// Same idea: main.cpp calls setEnabled()/loadRom() on this after
+	// init() constructs it, for --fujinetzx/--fujinetzx-rom.
+	class FujiNetZx* getFujiNetZx() const { return fujiNetZx_; }
+
 private:
 	class ZiFi* zifi_ = nullptr;
 	class Multiface* multiface_ = nullptr;
@@ -561,6 +565,7 @@ private:
 	class Multiply* multiply_ = nullptr;
 	class SDI_8255* sdi8255_ = nullptr;
 	class Fdd3000* fdd3000_ = nullptr;
+	class FujiNetZx* fujiNetZx_ = nullptr;
 };
 
 #endif // _MINZX_H_

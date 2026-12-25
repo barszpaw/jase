@@ -20,6 +20,7 @@
 #include "Multiply.h"
 #include "SDI_8255.h"
 #include "Fdd3000.h"
+#include "FujiNetZx.h"
 #include "OsdMenu.h"
 #include <nlohmann/json.hpp> // nlohmann-json3-dev (apt) -- see Makefile's INCLUDES comment
 #include <cstdlib>
@@ -185,6 +186,12 @@ static std::vector<std::string> settingsToArgs(const json& root)
 	}
 	flag(jBool(fdd3000, "serialAutoXon"), "--serial-auto-xon");
 
+	const json& fujinetzx = jObj(periph, "fujinetzx");
+	flag(jBool(fujinetzx, "enabled"), "--fujinetzx");
+	valFlag(fujinetzx, "rom", "--fujinetzx-rom");
+	valFlag(fujinetzx, "config", "--fujinetzx-config");
+	hostPort(fujinetzx, "bridgeHost", "bridgePort", "--fujinetzx-bridge");
+
 	const json& dbg = jObj(root, "debugging");
 	if (dbg.contains("debugPort") && !dbg["debugPort"].is_null()) {
 		args.push_back("--debug-port");
@@ -258,6 +265,7 @@ static const char* const kKnownFlags[] = {
 	"--fdd3000-disk-a", "--fdd3000-disk-b", "--fdd3000-disk-c", "--fdd3000-disk-d",
 	"--fdd3000-bridge", "--fdd3000-serial1-port", "--fdd3000-serial2-port", "--fdd3000-monitor-port",
 	"--serial-auto-xon",
+	"--fujinetzx", "--fujinetzx-rom", "--fujinetzx-config", "--fujinetzx-bridge",
 	"--debug-port", "--poke", "--pc", "--out", "--trace-port",
 	"--debug-instrtrace", "--debug-iectrace", "--debug-iotrace", "--debug-fdd3000-linktrace",
 	"--debug-fdd3000-wdtrace",
@@ -594,6 +602,35 @@ static void printUsage(const char* argv0)
 		"                         own (unlike PuTTY's serial mode), so a\n"
 		"                         real client must send XON itself to\n"
 		"                         unblock a transmit otherwise.\n"
+		"  --fujinetzx            enable the FujiNet-ZX stand-in (the\n"
+		"                         RP2354B bus-chip side only -- ROM/RAM\n"
+		"                         paging over 0x0000-0x3FFF, its PAGE_A/\n"
+		"                         PAGE_B/CONTROL ports; no Kempston, no ZX\n"
+		"                         Printer -- see auto-memory\n"
+		"                         project_jase_fujinet_zx.md). Phase 1 only:\n"
+		"                         no mailbox/network bridge yet. Without a\n"
+		"                         real ROM (see below) this uses a tiny\n"
+		"                         built-in placeholder that exercises the\n"
+		"                         paging/port logic alone.\n"
+		"  --fujinetzx-rom PATH   a real FujiNet ROM dump (pages 0x00-0x1F,\n"
+		"                         a multiple of 4096 bytes, up to 128K)\n"
+		"                         instead of the built-in placeholder;\n"
+		"                         implies --fujinetzx.\n"
+		"  --fujinetzx-config PATH  the CONFIG image (pages 0x20-0x2F, a\n"
+		"                         multiple of 4096 bytes, up to 64K) the\n"
+		"                         real ROM's NMI menu runs for on-card\n"
+		"                         settings -- a separate image from the ROM\n"
+		"                         itself, baked into the real card's own\n"
+		"                         flash (fujinet-firmware's pico/roms/\n"
+		"                         config-zxspectrum.bin), not sent over the\n"
+		"                         network; implies --fujinetzx.\n"
+		"  --fujinetzx-bridge HOST:PORT  connect the mailbox's FujiBus/SLIP\n"
+		"                         client to a listener there (Phase 3: a\n"
+		"                         real `fujinet` RS232 build -- see\n"
+		"                         auto-memory project_jase_fujinet_zx.md);\n"
+		"                         implies --fujinetzx. Without this, every\n"
+		"                         mailbox transaction fails with\n"
+		"                         FN_ERR_NOLINK immediately.\n"
 		"\n"
 		"Debugging:\n"
 		"  --debug-port PORT      listen for the line-based debug protocol:\n"
@@ -1044,6 +1081,29 @@ int main(int argc, char *argv[])
 		else if (0 == strcmp(argv[i], "--serial-auto-xon")) {
 			minZX.getFdd3000()->setSerialAutoXon(true);
 		}
+		else if (0 == strcmp(argv[i], "--fujinetzx"))
+			minZX.getFujiNetZx()->setEnabled(true);
+		else if (0 == strcmp(argv[i], "--fujinetzx-rom") && i + 1 < argc) {
+			// Implies --fujinetzx, same reasoning as --dandanator-rom.
+			minZX.getFujiNetZx()->setEnabled(true);
+			if (!minZX.getFujiNetZx()->loadRom(argv[++i]))
+				std::cerr << "--fujinetzx-rom: failed to load, falling back to the built-in placeholder" << std::endl;
+		}
+		else if (0 == strcmp(argv[i], "--fujinetzx-config") && i + 1 < argc) {
+			minZX.getFujiNetZx()->setEnabled(true);
+			if (!minZX.getFujiNetZx()->loadConfig(argv[++i]))
+				std::cerr << "--fujinetzx-config: failed to load" << std::endl;
+		}
+		else if (0 == strcmp(argv[i], "--fujinetzx-bridge") && i + 1 < argc) {
+			// Implies --fujinetzx, same reasoning as --multiply-bridge.
+			minZX.getFujiNetZx()->setEnabled(true);
+			char* arg = argv[++i];
+			char* colon = strrchr(arg, ':');
+			if (!colon) { std::cerr << "--fujinetzx-bridge expects HOST:PORT" << std::endl; continue; }
+			*colon = '\0';
+			if (!minZX.getFujiNetZx()->connectTo(arg, atoi(colon + 1)))
+				std::cerr << "--fujinetzx-bridge: failed to connect to " << arg << ":" << (colon + 1) << std::endl;
+		}
 		else if (0 == strcmp(argv[i], "--debug-instrtrace")) {
 			minZX.setInstrTraceEnabled(true);
 			// Optional "LOW-HIGH" hex range right after the flag (e.g.
@@ -1184,7 +1244,14 @@ int main(int argc, char *argv[])
 
 	// PROTOTYPE: ImGui context on the SAME window/renderer JASE already
 	// owns -- no separate window, same composited frame. See the
-	// top-of-file comment for scope.
+	// top-of-file comment for scope. Gated on `renderer` being non-null:
+	// SDL_VIDEODRIVER=dummy (headless debug-port testing, used throughout
+	// this project) makes SDL_CreateRenderer() fail and return NULL --
+	// ImGui_ImplSDLRenderer2_Init() asserts on that, so skip ImGui
+	// entirely rather than crash a mode this project actively relies on.
+	bool imguiAvailable = (renderer != nullptr);
+	if (imguiAvailable)
+	{
 	IMGUI_CHECKVERSION();
 	ImGui::CreateContext();
 	ImGui::GetIO().IniFilename = nullptr; // no imgui.ini -- this is a throwaway screen, not a real app
@@ -1282,6 +1349,7 @@ int main(int argc, char *argv[])
 		zxFont->FontSize = (float)(kOsdFontHeight * kZxFontScale);
 		io.FontDefault = zxFont;
 	}
+	} // if (imguiAvailable)
 
 	bool showImguiPrototype = false;
 	// A few OPTIONS-screen rows wired straight to real, live state
@@ -1337,7 +1405,7 @@ int main(int argc, char *argv[])
 
 		while (SDL_PollEvent(&event))
 		{
-			ImGui_ImplSDL2_ProcessEvent(&event); // PROTOTYPE -- see top-of-file comment
+			if (imguiAvailable) ImGui_ImplSDL2_ProcessEvent(&event); // PROTOTYPE -- see top-of-file comment
 
 			if (SDL_QUIT == event.type)
 			{
@@ -1541,7 +1609,7 @@ int main(int argc, char *argv[])
 
 		// PROTOTYPE: drawn on top of the emulator's own texture, same
 		// composited frame -- see top-of-file comment.
-		if (showImguiPrototype || showImguiRemoteBrowser)
+		if (imguiAvailable && (showImguiPrototype || showImguiRemoteBrowser))
 		{
 			ImGui_ImplSDLRenderer2_NewFrame();
 			ImGui_ImplSDL2_NewFrame();
@@ -1715,9 +1783,12 @@ int main(int argc, char *argv[])
 		osdMenu.saveConfig();
 
 	// PROTOTYPE -- see top-of-file comment.
-	ImGui_ImplSDLRenderer2_Shutdown();
-	ImGui_ImplSDL2_Shutdown();
-	ImGui::DestroyContext();
+	if (imguiAvailable)
+	{
+		ImGui_ImplSDLRenderer2_Shutdown();
+		ImGui_ImplSDL2_Shutdown();
+		ImGui::DestroyContext();
+	}
 
 	SDL_DestroyRenderer(renderer);
 	SDL_DestroyWindow(window);
