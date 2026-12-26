@@ -29,17 +29,15 @@
 #include <cctype>
 #include <sys/stat.h>
 
-// PROTOTYPE (claude/imgui-options-prototype branch only -- see that
-// branch's own commit): feasibility check for replacing OsdMenu's own
-// hand-rolled per-mode enum/switch/render triplication with an immediate-
-// mode UI. Not meant to coexist with OsdMenu long-term -- this is a
-// throwaway side-by-side screen, F2 toggles it, OsdMenu itself is
-// untouched.
+// ImGui (2026-12-25 full integration): replaced OsdMenu's own hand-
+// rolled per-mode enum/switch/pixel-render/handleKey() triplication --
+// see OsdMenu::renderImGui() for the actual menu content, all of it
+// still driving the SAME underlying action methods
+// (activateTop()/activateStorage()/etc.) the old code did.
 #include "imgui.h"
 #include "imgui_impl_sdl2.h"
 #include "imgui_impl_sdlrenderer2.h"
 #include "OsdFont.h"
-#include "Tnfs.h"
 
 using json = nlohmann::json;
 
@@ -1242,9 +1240,9 @@ int main(int argc, char *argv[])
 
 	std::vector< unsigned char > pixels(texWidth * texHeight * 4, 0);
 
-	// PROTOTYPE: ImGui context on the SAME window/renderer JASE already
-	// owns -- no separate window, same composited frame. See the
-	// top-of-file comment for scope. Gated on `renderer` being non-null:
+	// ImGui context on the SAME window/renderer JASE already owns -- no
+	// separate window, same composited frame. Gated on `renderer` being
+	// non-null:
 	// SDL_VIDEODRIVER=dummy (headless debug-port testing, used throughout
 	// this project) makes SDL_CreateRenderer() fail and return NULL --
 	// ImGui_ImplSDLRenderer2_Init() asserts on that, so skip ImGui
@@ -1254,11 +1252,17 @@ int main(int argc, char *argv[])
 	{
 	IMGUI_CHECKVERSION();
 	ImGui::CreateContext();
-	ImGui::GetIO().IniFilename = nullptr; // no imgui.ini -- this is a throwaway screen, not a real app
+	ImGuiIO& setupIo = ImGui::GetIO();
+	setupIo.IniFilename = nullptr; // no imgui.ini -- the OSD menu state already lives in settings.json
+	// Arrow keys move focus between rows, Enter/Space activates the
+	// focused one -- same muscle memory the old hand-rolled menu had,
+	// now built on ImGui's own generic nav system instead of a
+	// per-mode index (see OsdMenu::renderImGui()).
+	setupIo.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
 	ImGui_ImplSDL2_InitForSDLRenderer(window, renderer);
 	ImGui_ImplSDLRenderer2_Init(renderer);
 
-	// PROTOTYPE: ZX Spectrum retro skin -- flat 8-color palette (matching
+	// ZX Spectrum retro skin -- flat 8-color palette (matching
 	// OsdMenu.cpp's own kOsdBlack/kOsdWhiteBri/kOsdCyanBri constants, same
 	// black-box/white-text/cyan-selection look as the rest of JASE's own
 	// OSD) and zero rounding/anti-aliasing so it reads as "blocky 8-bit",
@@ -1296,7 +1300,7 @@ int main(int argc, char *argv[])
 		colors[ImGuiCol_Separator]      = zxWhite;
 	}
 
-	// PROTOTYPE: bake JASE's own bitmap font (src/OsdFont.h -- the EXACT
+	// Bake JASE's own bitmap font (src/OsdFont.h -- the EXACT
 	// same glyph data OsdMenu.cpp's own drawText() already uses, same bit
 	// convention: bit (width-1-col) is the leftmost pixel) into a custom
 	// ImGui font atlas via AddCustomRectFontGlyph(), instead of ImGui's
@@ -1351,34 +1355,6 @@ int main(int argc, char *argv[])
 	}
 	} // if (imguiAvailable)
 
-	bool showImguiPrototype = false;
-	// A few OPTIONS-screen rows wired straight to real, live state
-	// (Timex Hires/PC Keys/Tape Fastload/Autosave Settings -- same
-	// getters/setters OsdMenu's own OPTIONS screen uses); the rest
-	// (Preferred Machine/Turbosound/Show Indicators/Show FPS) are
-	// prototype-local only, since OsdMenu keeps those private with no
-	// public getter -- wiring them for real would mean adding getters to
-	// OsdMenu.h just for this throwaway screen.
-	int protoMachineIdx = (int)minZX.getMachine();
-	bool protoTurboSound = minZX.isTurboSound();
-	bool protoShowIndicators = true;
-	bool protoShowFps = false;
-
-	// PROTOTYPE: bigger/busier screen -- a TNFS remote browser (Tnfs.h,
-	// the SAME client class OsdMenu's own NETWORK > REMOTE already uses),
-	// to stress-test a scrollable, selectable, navigable list instead of
-	// just static checkboxes. F3 toggles it, independent of F2's OPTIONS
-	// screen. tnfs.markround.com:16 is a real public test server (plain
-	// TNFS default port 16) -- see project memory for prior verification
-	// against it.
-	bool showImguiRemoteBrowser = false;
-	Tnfs protoTnfs;
-	char protoHost[128] = "tnfs.markround.com";
-	int protoPort = 16;
-	std::vector<Tnfs::Entry> protoEntries;
-	std::string protoStatus;
-	bool protoStatusOk = true;
-
 	SDL_Event event;
 	bool running = true;
 	bool useLocktexture = false;
@@ -1405,7 +1381,7 @@ int main(int argc, char *argv[])
 
 		while (SDL_PollEvent(&event))
 		{
-			if (imguiAvailable) ImGui_ImplSDL2_ProcessEvent(&event); // PROTOTYPE -- see top-of-file comment
+			if (imguiAvailable) ImGui_ImplSDL2_ProcessEvent(&event);
 
 			if (SDL_QUIT == event.type)
 			{
@@ -1427,20 +1403,6 @@ int main(int argc, char *argv[])
 				osdMenu.toggle();
 				continue;
 			}
-			// F2: PROTOTYPE ImGui OPTIONS-screen replica, independent of
-			// OsdMenu/F1 -- see top-of-file comment.
-			if (SDL_KEYDOWN == event.type && SDL_SCANCODE_F2 == event.key.keysym.scancode)
-			{
-				showImguiPrototype = !showImguiPrototype;
-				continue;
-			}
-			// F3: PROTOTYPE ImGui TNFS remote browser -- see top-of-file
-			// comment and showImguiRemoteBrowser's own declaration.
-			if (SDL_KEYDOWN == event.type && SDL_SCANCODE_F3 == event.key.keysym.scancode)
-			{
-				showImguiRemoteBrowser = !showImguiRemoteBrowser;
-				continue;
-			}
 			// F5 jumps straight into STORAGE (skips TopMenu entirely) --
 			// used to just reopen the menu identically to F1, which had
 			// gone stale as a second binding for the exact same thing
@@ -1448,28 +1410,25 @@ int main(int argc, char *argv[])
 			// already open: once open, F5 is a DIFFERENT, context-specific
 			// action key (pico-spec's own convention: F2 Reload/F5 Save/
 			// F8 Forget inside a file browser), handled entirely inside
-			// osdMenu.handleKey().
+			// OsdMenu::renderImGui().
 			if (SDL_KEYDOWN == event.type && SDL_SCANCODE_F5 == event.key.keysym.scancode && !osdMenu.isOpen())
 			{
 				osdMenu.openStorage();
 				continue;
 			}
 
-			// While the menu is open it owns all keyboard input -- Esc backs
-			// out of it instead of quitting, arrows/Enter navigate, and none
-			// of the hotkeys below (L/F11/Alt+F10) fire. The Spectrum's own
-			// keyboard matrix keeps reading SDL_GetKeyboardState() live
-			// regardless (see minzx.cpp), but that's harmless: main.cpp
-			// skips calling minZX.update() for every frame the menu is open
-			// (see below), so nothing ever acts on it.
+			// While the menu is open it owns all keyboard input -- ImGui's
+			// own backend already consumed this event above
+			// (ImGui_ImplSDL2_ProcessEvent), and OsdMenu::renderImGui()
+			// reads Esc/F2/F5 and ImGui's own nav keys directly every
+			// frame, so there's nothing left to dispatch here. The
+			// Spectrum's own keyboard matrix keeps reading
+			// SDL_GetKeyboardState() live regardless (see minzx.cpp), but
+			// that's harmless: main.cpp skips calling minZX.update() for
+			// every frame the menu is open (see below), so nothing ever
+			// acts on it.
 			if (osdMenu.isOpen())
-			{
-				if (SDL_KEYDOWN == event.type)
-					osdMenu.handleKey(event.key.keysym.scancode);
-				else if (SDL_TEXTINPUT == event.type)
-					osdMenu.handleTextInput(event.text.text);
 				continue;
-			}
 
 			if (SDL_KEYDOWN == event.type && SDL_SCANCODE_ESCAPE == event.key.keysym.scancode)
 			{
@@ -1577,7 +1536,6 @@ int main(int argc, char *argv[])
 			minZX.update(&pixels[0]);
 		debugServer.poll(minZX);
 
-		osdMenu.render(&pixels[0], texWidth, texHeight);
 		osdMenu.renderHud(&pixels[0], texWidth, texHeight, currentFps);
 
 		if (useLocktexture)
@@ -1607,111 +1565,15 @@ int main(int argc, char *argv[])
 
 		SDL_RenderCopy(renderer, texture, NULL, NULL);
 
-		// PROTOTYPE: drawn on top of the emulator's own texture, same
-		// composited frame -- see top-of-file comment.
-		if (imguiAvailable && (showImguiPrototype || showImguiRemoteBrowser))
+		// Drawn on top of the emulator's own texture, same composited
+		// frame -- see the ImGui context/retro-skin setup above.
+		if (imguiAvailable && osdMenu.isOpen())
 		{
 			ImGui_ImplSDLRenderer2_NewFrame();
 			ImGui_ImplSDL2_NewFrame();
 			ImGui::NewFrame();
 
-			if (showImguiPrototype)
-			{
-				ImGui::Begin("OPTIONS (ImGui prototype -- F2 to close)", &showImguiPrototype);
-				static const char* kMachineNames[3] = { "48K", "TC2048", "128K" };
-				ImGui::Combo("Preferred Machine (next boot)", &protoMachineIdx, kMachineNames, 3);
-				ImGui::Checkbox("Turbosound (restart)", &protoTurboSound);
-				bool timexHires = minZX.isTimexVideo();
-				if (ImGui::Checkbox("Timex Hires", &timexHires)) minZX.setTimexVideo(timexHires);
-				bool pcKeys = minZX.isPcKeys();
-				if (ImGui::Checkbox("PC Keys", &pcKeys)) minZX.setPcKeys(pcKeys);
-				bool tapeFastload = minZX.isTapeFastload();
-				if (ImGui::Checkbox("Tape Fastload", &tapeFastload)) minZX.setTapeFastload(tapeFastload);
-				if (ImGui::Checkbox("Show Indicators", &protoShowIndicators)) osdMenu.setShowIndicators(protoShowIndicators);
-				if (ImGui::Checkbox("Show FPS", &protoShowFps)) osdMenu.setShowFps(protoShowFps);
-				bool autosave = osdMenu.isAutosaveSettings();
-				if (ImGui::Checkbox("Autosave Settings", &autosave)) osdMenu.setAutosaveSettings(autosave);
-				ImGui::Separator();
-				ImGui::TextDisabled("Preferred Machine/Turbosound/Show Indicators/Show\nFPS are prototype-local only (OsdMenu keeps those\nprivate) -- everything else above is live, real state.");
-				ImGui::End();
-			}
-
-			if (showImguiRemoteBrowser)
-			{
-				ImGui::SetNextWindowSize(ImVec2(1100, 700), ImGuiCond_FirstUseEver);
-				ImGui::Begin("NETWORK > REMOTE -- TNFS (ImGui prototype -- F3 to close)", &showImguiRemoteBrowser);
-
-				ImGui::BeginDisabled(protoTnfs.isConnected());
-				ImGui::SetNextItemWidth(400);
-				ImGui::InputText("Host", protoHost, sizeof(protoHost));
-				ImGui::SameLine();
-				ImGui::SetNextItemWidth(220);
-				ImGui::InputInt("Port", &protoPort);
-				ImGui::SameLine();
-				if (ImGui::Button("Connect"))
-				{
-					if (protoTnfs.connect(protoHost, (uint16_t)protoPort) && protoTnfs.list(protoEntries))
-					{
-						protoStatus = "Connected: " + std::string(protoHost);
-						protoStatusOk = true;
-					}
-					else
-					{
-						protoStatus = "Connect/list FAILED: " + std::string(protoHost);
-						protoStatusOk = false;
-						protoTnfs.disconnect();
-					}
-				}
-				ImGui::EndDisabled();
-
-				if (protoTnfs.isConnected())
-				{
-					ImGui::SameLine();
-					if (ImGui::Button("Disconnect"))
-					{
-						protoTnfs.disconnect();
-						protoEntries.clear();
-						protoStatus = "Disconnected";
-						protoStatusOk = true;
-					}
-					ImGui::Text("Path: %s", protoTnfs.cwdPath().c_str());
-
-					ImGui::BeginChild("tnfs_list", ImVec2(0, 560), true);
-					bool atRoot = (protoTnfs.cwdPath() == "/");
-					if (!atRoot && ImGui::Selectable("[..]"))
-					{
-						if (protoTnfs.cwd("..")) protoTnfs.list(protoEntries);
-					}
-					for (const auto& e : protoEntries)
-					{
-						std::string label = (e.isDir ? "[DIR] " : "      ") + e.name +
-							(e.isDir ? "" : " (" + std::to_string(e.size) + " bytes)");
-						if (ImGui::Selectable(label.c_str(), false, ImGuiSelectableFlags_AllowDoubleClick))
-						{
-							if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
-							{
-								if (e.isDir)
-								{
-									if (protoTnfs.cwd(e.name)) protoTnfs.list(protoEntries);
-								}
-								else
-								{
-									std::string dest = "/tmp/jase_imgui_proto_" + e.name;
-									protoStatusOk = protoTnfs.getToFile(e.name, dest);
-									protoStatus = protoStatusOk ? "Downloaded to " + dest : "Download FAILED: " + e.name;
-								}
-							}
-						}
-					}
-					ImGui::EndChild();
-				}
-
-				if (!protoStatus.empty())
-				{
-					ImGui::TextColored(protoStatusOk ? ImVec4(0, 1, 1, 1) : ImVec4(1, 0.3f, 0.3f, 1), "%s", protoStatus.c_str());
-				}
-				ImGui::End();
-			}
+			osdMenu.renderImGui();
 
 			ImGui::Render();
 			ImGui_ImplSDLRenderer2_RenderDrawData(ImGui::GetDrawData(), renderer);
@@ -1782,7 +1644,6 @@ int main(int argc, char *argv[])
 	if (osdMenu.isAutosaveSettings())
 		osdMenu.saveConfig();
 
-	// PROTOTYPE -- see top-of-file comment.
 	if (imguiAvailable)
 	{
 		ImGui_ImplSDLRenderer2_Shutdown();

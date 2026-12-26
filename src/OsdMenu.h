@@ -1,8 +1,8 @@
 #pragma once
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
-#include <SDL.h>
 #include "Gopher.h"
 #include "Tnfs.h"
 
@@ -55,24 +55,22 @@ public:
 	// user, 2026-11-01: "miałby być tylko dla storage"), now genuinely
 	// distinct from F1. F5's OTHER job (context-specific action inside
 	// an open menu, e.g. "save a copy locally" in the remote file
-	// browser) is unrelated and still lives entirely in handleKey().
+	// browser) is unrelated and still lives entirely in renderImGui().
 	void openStorage();
 
-	// One call per SDL_KEYDOWN while isOpen(). Up/Down move the cursor,
-	// Enter activates, Esc goes back a level (or closes, from the top).
-	void handleKey(SDL_Scancode sc);
-
-	// One call per SDL_TEXTINPUT event while isOpen() -- only acts when a
-	// text field (Mode::TextInput) is active; a no-op otherwise. `text` is
-	// the UTF-8 chunk SDL hands over (usually one character).
-	void handleTextInput(const char* text);
-
-	// Draws the overlay into `pixels` (texW x texH, ARGB8888, same
-	// layout main.cpp's own pixel buffer uses) on top of whatever is
-	// already there. No-op if closed -- call unconditionally from
-	// main.cpp's render step, same spirit as debugServer.poll().
-	// Non-const: ticks the transient status-message countdown.
-	void render(uint8_t* pixels, int texW, int texH);
+	// ImGui replacement for the old pixel-drawn render()/handleKey() pair
+	// (2026-12-25 full integration -- see the ImGui context/retro-skin
+	// setup in main.cpp). One floating window whose title/content follow
+	// `mode_`; owns its own Esc/Up/Down/Enter handling internally via
+	// ImGui's own keyboard nav (ImGuiConfigFlags_NavEnableKeyboard, set
+	// once in main.cpp) instead of a separate handleKey() dispatch --
+	// mouse clicks on a row do the same thing a focused Enter does. Calls
+	// straight into the SAME private action methods
+	// (activateTop()/activateStorage()/etc.) the old handleKey() used, so
+	// no business logic changed, only how it's triggered and drawn.
+	// No-op if closed. main.cpp calls this once per frame, inside its own
+	// ImGui NewFrame()/Render() block, instead of the old render().
+	void renderImGui();
 
 	// Persistent on-screen indicators (2026-11-14, user-directed) -- a
 	// disk-activity LED (bottom-right, lit while Fdd3000::
@@ -123,18 +121,13 @@ private:
 
 	MinZX* minZX_;
 	Mode mode_ = Mode::Closed;
-
-	// Snapshot of `pixels` taken the instant the menu opens (same idea as
-	// pico-spec's VIDEO::SaveRect.save/restore) and restored at the start
-	// of every render() call before drawing the current screen's box on
-	// top. Without this, switching between screens of different sizes
-	// (e.g. TopMenu's tall box -> NetworkMenu's 2-row one) left the
-	// previous, larger box's pixels sitting underneath the new, smaller
-	// one -- `pixels` is one persistent buffer across frames (that's what
-	// keeps the paused Spectrum picture visible at all), so nothing else
-	// ever clears the region a shrinking box vacates.
-	std::vector<uint8_t> background_;
-	bool haveBackground_ = false;
+	Mode lastRenderedMode_ = Mode::Closed; // renderImGui()'s own "just switched screens" detector (e.g. to focus the TextInput field once)
+	// TextInput reuses the SAME mode_ across its own internal steps
+	// (Host -> Port -> Path -> Alias), so lastRenderedMode_ alone can't
+	// detect "the field just changed" there -- textLabel_ changes on
+	// every step (see startTextField()/startHostPortField()), so track
+	// it too, for the same auto-focus purpose.
+	std::string lastRenderedTextLabel_;
 
 	// Top-level categories mirror pico-spec's own real OSD structure
 	// (messages.h's MENU_MAIN: Volume/Storage/Audio/Video/Machine/Reset/
@@ -262,62 +255,41 @@ private:
 	std::vector<Entry> entries_;
 	int fileSel_ = 0;
 	int fileScroll_ = 0;
-	static const int kFileRows = 10; // visible rows in the browser box -- fits texH=240 at kFontScale=2
 
 	std::string status_;
 	bool statusOk_ = false;
 	int statusFramesLeft_ = 0;
 
-	// bitluni's Font6x8 (see OsdFont.h), scaled by this integer factor
-	// when drawn (drawText()/renderSimpleList() both honour it). Kept as
-	// a single knob rather than a hardcoded 1x/2x choice.
+	// mago1 (see OsdFont.h), scaled by this integer factor when drawn --
+	// only drawText()/renderHud() still use this, for the persistent
+	// disk-activity LED/FPS overlay drawn straight into the Spectrum's
+	// own pixel buffer (not an ImGui window).
 	static const int kFontScale = 1;
 
 	// Every path that closes the menu (Esc from the top, a successful
 	// load, "CLOSE MENU") goes through this instead of a raw mode_
-	// assignment, so haveBackground_ is reliably invalidated -- see its
-	// comment above for why a stale snapshot would otherwise leak into
-	// the next time the menu opens.
-	void close() { mode_ = Mode::Closed; haveBackground_ = false; }
+	// assignment -- single choke point if closing ever needs to do
+	// something else later.
+	void close() { mode_ = Mode::Closed; }
 
 	void openBrowser(Action action);
 	void rescan();
 	void activateTop();
 	void activateStorage(); // Enter in StorageMenu
-	// "ZX KEYBOARD" row -- not pico-spec's bitmap keyboard overlay image
-	// (that's a copyrighted/hand-drawn asset, not something to copy), but
-	// a text table of the same information that actually matters day to
-	// day: which PC key, held with (left) Alt == Symbol Shift on this
-	// keyboard matrix (see minzx.cpp's keyTable), types which punctuation
-	// symbol. Verified against the official "Recreated ZX Spectrum
-	// Keyboard Technical Document" (QWERTY Key List, Symbol Shift column).
-	void renderZxKeyboard(uint8_t* pixels, int texW, int texH) const;
 	void activateFile();
 	bool matchesFilter(const std::string& name) const;
 	void doSave(bool asZ80);
 	void setStatus(const std::string& s, bool ok);
 
+	// Still needed by renderHud()'s own persistent LED/FPS overlay (draws
+	// straight into the Spectrum's own pixel buffer, not an ImGui window)
+	// -- see that method's own comment. Everything else that used to need
+	// these (the old pixel-drawn menu) is gone; mago1 (OsdFont.h) is
+	// PROPORTIONAL, not fixed-width, hence glyphWidth()/textWidth() at all.
 	void drawText(uint8_t* pixels, int texW, int texH, int x, int y, const std::string& text, uint32_t argb) const;
 	void fillRect(uint8_t* pixels, int texW, int texH, int x, int y, int w, int h, uint32_t argb) const;
-	// mago1 (OsdFont.h) is PROPORTIONAL, not fixed-width like the earlier
-	// bitluni font -- every text layout that used to divide available
-	// pixels by a constant per-char step now has to measure real glyph
-	// widths instead. glyphWidth() is the one place that knows the font's
-	// own [-> width] lookup (with the same out-of-range '?' fallback
-	// drawText() uses); textWidth()/truncateToWidth() are built on it.
 	int glyphWidth(unsigned char ch) const;
 	int textWidth(const std::string& text) const; // includes the 1px inter-glyph gap drawText() advances by
-	std::string truncateToWidth(const std::string& s, int maxWidthPx) const;
-	// Shared renderer for the simple "N items, pick one" screens
-	// (NetworkMenu/RemoteList/ProtoPicker/TextInput) -- no scrolling,
-	// sized to fit all of `items` (they're expected to stay short).
-	// selIndex < 0 draws no row highlighted (the TextInput field-edit view).
-	// statusLine, if non-empty, is appended as one extra row in green/red
-	// (statusOk) instead of black -- same convention as the top menu's
-	// transient save/load feedback.
-	void renderSimpleList(uint8_t* pixels, int texW, int texH, const char* title,
-	                       const std::vector<std::string>& items, int selIndex,
-	                       const std::string& statusLine = "", bool statusOk = true) const;
 
 	// ---- NETWORK -> REMOTE (Gopher/TNFS), matching pico-spec's OSD shape ----
 
@@ -354,6 +326,18 @@ private:
 	std::string pendingHost_, pendingPort_, pendingPath_, pendingAlias_;
 	std::string textBuf_;
 	std::string textLabel_;
+	// ImGui::InputText() needs a char buffer it owns the editing of --
+	// kept in sync with textBuf_ by setTextBuf() (call instead of a bare
+	// `textBuf_ = ...` anywhere renderImGui()'s TextInput case might be
+	// showing the result) and read back into textBuf_ once per frame
+	// while that mode is open, so advanceTextField() keeps working on
+	// the std::string exactly as before.
+	char textInputBuf_[256] = {};
+	void setTextBuf(const std::string& s) {
+		textBuf_ = s;
+		strncpy(textInputBuf_, s.c_str(), sizeof(textInputBuf_) - 1);
+		textInputBuf_[sizeof(textInputBuf_) - 1] = '\0';
+	}
 	void beginAddRemote();
 	void advanceTextField(); // called on Enter in TextInput mode
 	void startTextField(TextField f);
@@ -363,7 +347,7 @@ private:
 	// one-shot field (not the 4-step Add-Remote wizard above), entered
 	// via startHostPortField() and completed by the SAME advanceTextField()
 	// Enter handler, branching on textPurpose_ at the top. Esc from this
-	// purpose returns to PeriphDetail, not RemoteList (see handleKey()).
+	// purpose returns to PeriphDetail, not RemoteList (see renderImGui()).
 	// Fdd3000SaveAs is a third one-shot-field purpose, same shape again --
 	// entered right after activateNewDiskFormat() creates a temp disk,
 	// confirmed by calling Fdd3000::saveDiskAs(fdd3000DriveSlot_, path).

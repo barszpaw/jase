@@ -1,8 +1,10 @@
 # JASE Keyboard Shortcuts
 
 Source of truth: [`src/main.cpp`](../src/main.cpp) (window-level hotkeys) and
-[`src/OsdMenu.cpp`](../src/OsdMenu.cpp) (`handleKey()`, in-menu navigation).
-Regenerate this list from those two files if the key handling changes.
+[`src/OsdMenu.cpp`](../src/OsdMenu.cpp) (`renderImGui()`, in-menu navigation --
+2026-12-25 full ImGui integration, replacing the old pixel-drawn
+render()/handleKey() pair). Regenerate this list from those two files if the
+key handling changes.
 
 ## Window hotkeys (menu closed)
 
@@ -22,15 +24,21 @@ These are skipped entirely while the OSD menu is open — the menu owns all keyb
 
 ## OSD menu navigation (menu open — opened via F1 or F5)
 
-| Key | Action | Where it applies |
+ImGui's own keyboard nav (`ImGuiConfigFlags_NavEnableKeyboard`, set once in
+`main.cpp`) drives Up/Down/Enter; mouse clicks on a row do the exact same
+thing. Every row/checkbox/button also still has a real underlying action
+method (`activateTop()`, `activateStorage()`, ...) — renderImGui() just
+draws + dispatches, same as the old render()/handleKey() pair did.
+
+| Key / action | Effect | Where it applies |
 |---|---|---|
-| Up / Down | Move selection | Every list-based menu/submenu (TopMenu, StorageMenu, NetworkMenu, OptionsMenu, MachinePicker, ResetMenu, PeriphDetail, Fdd3000DriveMenu, Fdd3000NewDiskFormat, RemoteList, ProtoPicker, FileBrowser, RemoteBrowser). |
-| Enter / Numpad Enter | Activate selection | Same menus as above; also advances to the next field in TextInput. |
-| Esc | Back out one level | Goes to the logical parent mode (see `handleKey()`'s switch for the exact per-mode mapping); closes the menu entirely from TopMenu. |
-| Backspace | Delete last character | TextInput mode only. |
-| F2 | Reload remote file listing | RemoteBrowser only. |
-| F5 | Save a copy locally | RemoteBrowser only (context-specific here, unlike the window-level F5 above). |
-| F8 | Forget selected remote | RemoteList only. |
+| Up / Down | Move nav focus between rows | Every list-based menu/submenu. |
+| Enter / Numpad Enter / click | Activate the focused/clicked row | Same menus; also confirms the field in TextInput. |
+| Esc | Back out one level | Goes to the logical parent mode (see `renderImGui()`'s Esc switch for the exact per-mode mapping); closes the menu entirely from TopMenu. |
+| Backspace | Delete last character | TextInput only (ImGui's own `InputText` handles this). |
+| F2 / "RELOAD" button | Reload remote file listing | RemoteBrowser only. |
+| F5 / "SAVE COPY" button | Save a copy locally | RemoteBrowser only (context-specific here, unlike the window-level F5 above). |
+| F8 / "FORGET" button (one per row) | Forget that saved remote | RemoteList only — both still work: F8 acts on whichever row has nav focus, or click that row's own button directly. |
 
 ## Not covered here
 

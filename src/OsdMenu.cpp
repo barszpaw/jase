@@ -10,6 +10,7 @@
 #include "SDI_8255.h"
 #include "Fdd3000.h"
 #include "TosFs.h"
+#include "imgui.h"
 #include <nlohmann/json.hpp>
 #include <filesystem>
 #include <algorithm>
@@ -31,10 +32,6 @@ namespace fs = std::filesystem;
 // assignments land in the order it makes them), keeping a save's diff
 // limited to what actually changed.
 using json = nlohmann::ordered_json;
-
-// std::min<int>(..., kFileRows) binds by reference -- needs an out-of-line
-// definition for the static const int, not just the in-class initializer.
-const int OsdMenu::kFileRows;
 
 OsdMenu::OsdMenu(MinZX* minZX) : minZX_(minZX)
 {
@@ -294,7 +291,7 @@ void OsdMenu::activateFile()
 		}
 		setStatus(ok ? (std::string("Loaded: ") + e.name) : (std::string("Load FAILED: ") + e.name), ok);
 		// LoadFdd3000Disk ("Insert Dsk") came from the per-drive submenu --
-		// see the matching Esc-handling comment in handleKey().
+		// see the matching Esc-handling comment in renderImGui().
 		mode_ = (browseAction_ == Action::LoadFdd3000Disk) ? Mode::Fdd3000DriveMenu : Mode::PeriphDetail;
 		return;
 	}
@@ -466,7 +463,7 @@ void OsdMenu::activateFdd3000DriveMenuRow(int row)
 			// sensible save target to suggest; that case stays empty so
 			// the user has to actually pick a real name, same as the
 			// prompt insertNewDisk() itself triggers.
-			textBuf_ = p->isDiskTemporary(fdd3000DriveSlot_) ? "" : p->getDiskPath(fdd3000DriveSlot_);
+			setTextBuf(p->isDiskTemporary(fdd3000DriveSlot_) ? "" : p->getDiskPath(fdd3000DriveSlot_));
 			mode_ = Mode::TextInput;
 			break;
 	}
@@ -504,7 +501,7 @@ void OsdMenu::activateNewDiskFormat()
 	// guard.
 	textPurpose_ = TextPurpose::Fdd3000SaveAs;
 	textLabel_ = "SAVE NEW DISK AS";
-	textBuf_.clear();
+	setTextBuf("");
 	mode_ = Mode::TextInput;
 }
 
@@ -569,7 +566,7 @@ void OsdMenu::startHostPortField(const std::string& label, const std::string& in
 {
 	textPurpose_ = TextPurpose::PeriphHostPort;
 	textLabel_ = label;
-	textBuf_ = initial;
+	setTextBuf(initial);
 	mode_ = Mode::TextInput;
 }
 
@@ -908,17 +905,17 @@ void OsdMenu::startTextField(TextField f)
 	switch (f)
 	{
 		case TextField::Host:
-			textLabel_ = "HOST"; textBuf_ = pendingHost_;
+			textLabel_ = "HOST"; setTextBuf(pendingHost_);
 			break;
 		case TextField::Port:
 			textLabel_ = "PORT";
-			textBuf_ = pendingPort_.empty() ? (pendingProto_ == Proto::Gopher ? "70" : "16384") : pendingPort_;
+			setTextBuf(pendingPort_.empty() ? (pendingProto_ == Proto::Gopher ? "70" : "16384") : pendingPort_);
 			break;
 		case TextField::Path:
-			textLabel_ = "START PATH (OPTIONAL)"; textBuf_ = pendingPath_;
+			textLabel_ = "START PATH (OPTIONAL)"; setTextBuf(pendingPath_);
 			break;
 		case TextField::Alias:
-			textLabel_ = "ALIAS (OPTIONAL)"; textBuf_ = pendingAlias_;
+			textLabel_ = "ALIAS (OPTIONAL)"; setTextBuf(pendingAlias_);
 			break;
 	}
 }
@@ -996,26 +993,51 @@ void OsdMenu::advanceTextField()
 	}
 }
 
-// ---- input --------------------------------------------------------------
 
-void OsdMenu::handleKey(SDL_Scancode sc)
+// ---- ImGui menu (2026-12-25 full integration) --------------------------
+//
+// One floating ImGui window per frame while isOpen(), title/content keyed
+// off mode_, same state machine the old handleKey()/render() pair drove.
+// Esc/back-navigation is handled right here (verbatim copy of the old
+// handleKey() Esc switch); Up/Down/Enter navigation between rows comes
+// from ImGui's own keyboard nav (ImGuiConfigFlags_NavEnableKeyboard, set
+// once in main.cpp) instead of the old topSel_-style manual index
+// tracking -- a click (or nav-focus + Enter) on a row calls the SAME
+// activateX() methods the old code did, just triggered differently.
+
+// Draws `items` as Selectables; returns the index clicked (or
+// nav-activated via Enter/Space) this frame, -1 if none.
+static int imguiActivatableList(const std::vector<std::string>& items)
+{
+	int activated = -1;
+	for (int i = 0; i < (int)items.size(); i++)
+	{
+		ImGui::PushID(i);
+		if (ImGui::Selectable(items[i].c_str()))
+			activated = i;
+		ImGui::PopID();
+	}
+	return activated;
+}
+
+void OsdMenu::renderImGui()
 {
 	if (mode_ == Mode::Closed)
+	{
+		lastRenderedMode_ = Mode::Closed;
 		return;
+	}
 
-	if (sc == SDL_SCANCODE_ESCAPE)
+	if (statusFramesLeft_ > 0)
+		statusFramesLeft_--;
+
+	// Esc: same back-navigation table handleKey() used to drive, verbatim.
+	if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
 	{
 		switch (mode_)
 		{
 			case Mode::StorageMenu:   mode_ = Mode::TopMenu; break;
 			case Mode::FileBrowser:
-				// Peripheral ROM/disk pickers return to that peripheral's
-				// own detail screen, same as a successful load does (see
-				// activateFile()) -- everything else (Snapshot/Tape) goes
-				// back to StorageMenu as before.
-				// LoadFdd3000Disk ("Insert Dsk") came from the per-drive
-				// submenu, not straight from PeriphDetail -- see
-				// openFdd3000DriveMenu()/activateFdd3000DriveMenuRow().
 				mode_ = (browseAction_ == Action::LoadSnapshot || browseAction_ == Action::LoadTape) ? Mode::StorageMenu
 				      : (browseAction_ == Action::LoadFdd3000Disk) ? Mode::Fdd3000DriveMenu
 				      : Mode::PeriphDetail;
@@ -1024,13 +1046,6 @@ void OsdMenu::handleKey(SDL_Scancode sc)
 			case Mode::RemoteList:    mode_ = Mode::NetworkMenu; break;
 			case Mode::ProtoPicker:   mode_ = Mode::RemoteList; break;
 			case Mode::TextInput:
-				// AddRemote abandons the whole wizard back to RemoteList; a
-				// peripheral HOST:PORT field goes back to that peripheral's
-				// own detail screen; an FDD3000 Save-As (direct "Save Disk"
-				// or the one that follows "Insert New") goes back to the
-				// per-drive submenu it came from. Esc-ing out of Save-As
-				// leaves the disk unsaved -- the exit-guard still catches a
-				// still-temporary one later.
 				mode_ = (textPurpose_ == TextPurpose::PeriphHostPort) ? Mode::PeriphDetail
 				      : (textPurpose_ == TextPurpose::Fdd3000SaveAs) ? Mode::Fdd3000DriveMenu
 				      : Mode::RemoteList;
@@ -1047,176 +1062,405 @@ void OsdMenu::handleKey(SDL_Scancode sc)
 				break;
 			default:                  close(); break; // TopMenu
 		}
+		lastRenderedMode_ = mode_;
 		return;
 	}
-
-	if (mode_ == Mode::TextInput)
-	{
-		if (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER)
-			advanceTextField();
-		else if (sc == SDL_SCANCODE_BACKSPACE && !textBuf_.empty())
-			textBuf_.pop_back();
+	if (mode_ == Mode::Closed) // Esc above may have called close()
 		return;
+
+	// Captured NOW, before this frame's click handlers get a chance to
+	// change mode_ (e.g. ProtoPicker's own Selectable click calls
+	// activateProto(), which can set mode_ = TextInput mid-frame, same
+	// frame ProtoPicker's own content is what actually got drawn) --
+	// modeAtEntry is "what this frame actually rendered", which is the
+	// correct value for lastRenderedMode_ at the end, and for detecting
+	// "just switched into TextInput" below. Comparing against mode_
+	// itself (which may already be the NEW mode by then) made the
+	// auto-focus below fire one frame too early, never actually landing
+	// on the frame that draws the InputText -- confirmed live: typing
+	// immediately after opening a text field went nowhere until the
+	// field was clicked by hand.
+	const Mode modeAtEntry = mode_;
+
+	static const char* kPeriphTitles[] = { "MULTIFACE ONE", "DIVIDE", "DANDANATOR", "SDI8255", "FDD3000", "ZIFI" };
+	static const char* kDriveLetter[4] = { "A", "B", "C", "D" };
+
+	std::string title;
+	switch (mode_)
+	{
+		case Mode::TopMenu:       title = "JASE MENU"; break;
+		case Mode::StorageMenu:   title = "STORAGE"; break;
+		case Mode::OptionsMenu:   title = "OPTIONS"; break;
+		case Mode::MachinePicker: title = "PREFERRED MACHINE (RESTART)"; break;
+		case Mode::ResetMenu:     title = "RESET"; break;
+		case Mode::NetworkMenu:   title = "NETWORK"; break;
+		case Mode::RemoteList:    title = remotes_.empty() ? "REMOTE" : "REMOTE (FORGET button per row)"; break;
+		case Mode::ProtoPicker:   title = "ADD REMOTE: PROTOCOL"; break;
+		case Mode::TextInput:
+			title = (textPurpose_ == TextPurpose::PeriphHostPort) ? "CONNECT"
+			      : (textPurpose_ == TextPurpose::Fdd3000SaveAs) ? "FDD3000"
+			      : "ADD REMOTE";
+			break;
+		case Mode::RemoteBrowser: title = (activeProto_ == Proto::Gopher) ? "GOPHER" : "TNFS"; break;
+		case Mode::ZxKeyboard:    title = "ZX KEYBOARD"; break;
+		case Mode::PeriphDetail:  title = kPeriphTitles[(int)detailPeriphId_]; break;
+		case Mode::Fdd3000DriveMenu:
+			title = std::string("FDD3000 DISK ") + kDriveLetter[fdd3000DriveSlot_] + ": "
+			      + pathOrNone(minZX_->getFdd3000()->getDiskPath(fdd3000DriveSlot_));
+			break;
+		case Mode::Fdd3000NewDiskFormat: title = std::string("NEW DISK ") + kDriveLetter[fdd3000DriveSlot_]; break;
+		case Mode::FileBrowser:
+			switch (browseAction_)
+			{
+				case Action::LoadSnapshot: title = "LOAD SNAPSHOT"; break;
+				case Action::LoadTape: title = "LOAD TAPE"; break;
+				case Action::LoadMultiface1Rom: title = "MULTIFACE ONE ROM"; break;
+				case Action::LoadDivideRom: title = "DIVIDE ROM"; break;
+				case Action::LoadDivideDisk: title = "DIVIDE DISK"; break;
+				case Action::LoadDandanatorRom: title = "DANDANATOR ROM"; break;
+				case Action::LoadSdi8255Rom: title = "SDI8255 ROM"; break;
+				case Action::LoadFdd3000Rom: title = "FDD3000 ROM"; break;
+				case Action::LoadFdd3000StationRom: title = "FDD3000 STATION ROM"; break;
+				case Action::LoadFdd3000Disk: title = "FDD3000 DISK"; break;
+				default: title = "LOAD FILE"; break;
+			}
+			break;
+		default: title = "JASE MENU"; break;
 	}
 
-	if (mode_ == Mode::TopMenu)
+	// Rows for the simple list-based modes, gathered here (not just inside
+	// the render switch below) so their text can ALSO feed the width probe
+	// below -- same data either way, built once. FileBrowser/RemoteBrowser
+	// are deliberately excluded: their entries_ list can be arbitrarily
+	// long/many, and already renders in a fixed-size scrollable child
+	// (see the render switch), not something that should stretch the
+	// whole window to fit one long filename.
+	std::vector<std::string> widthProbeRows;
+	switch (mode_)
 	{
-		if (sc == SDL_SCANCODE_UP)
-			topSel_ = (topSel_ - 1 + kTopItemCount) % kTopItemCount;
-		else if (sc == SDL_SCANCODE_DOWN)
-			topSel_ = (topSel_ + 1) % kTopItemCount;
-		else if (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER)
-			activateTop();
-	}
-	else if (mode_ == Mode::StorageMenu)
-	{
-		if (sc == SDL_SCANCODE_UP)
-			storageSel_ = (storageSel_ - 1 + kStorageItemCount) % kStorageItemCount;
-		else if (sc == SDL_SCANCODE_DOWN)
-			storageSel_ = (storageSel_ + 1) % kStorageItemCount;
-		else if (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER)
-			activateStorage();
-	}
-	else if (mode_ == Mode::ZxKeyboard)
-	{
-		if (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER)
-			mode_ = Mode::TopMenu; // read-only -- Enter and Esc do the same thing
-	}
-	else if (mode_ == Mode::NetworkMenu)
-	{
-		int n = networkMenuItemCount();
-		if (sc == SDL_SCANCODE_UP)
-			netSel_ = (netSel_ - 1 + n) % n;
-		else if (sc == SDL_SCANCODE_DOWN)
-			netSel_ = (netSel_ + 1) % n;
-		else if (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER)
+		case Mode::TopMenu:
+			widthProbeRows = { "STORAGE >", "OPTIONS >", "RESET >", "NETWORK >", "ZX KEYBOARD", "CLOSE MENU" };
+			break;
+		case Mode::StorageMenu:
+			widthProbeRows = {
+				"LOAD SNAPSHOT (.SNA/.Z80)", "LOAD TAPE (.TAP/.TZX)",
+				"SAVE SNAPSHOT AS .SNA", "SAVE SNAPSHOT AS .Z80",
+				"MULTIFACE ONE >", "DIVIDE >", "DANDANATOR >", "SDI8255 >", "FDD3000 >",
+			};
+			break;
+		case Mode::OptionsMenu:
+			widthProbeRows = {
+				std::string("PREFERRED MACHINE: ") + kMachineNames[prefMachineIdx_] + " >",
+				"TURBOSOUND (RESTART)", "TIMEX HIRES", "PC KEYS", "TAPE FASTLOAD",
+				"SHOW INDICATORS", "SHOW FPS", "AUTOSAVE SETTINGS",
+			};
+			break;
+		case Mode::MachinePicker: widthProbeRows = { kMachineNames[0], kMachineNames[1], kMachineNames[2] }; break;
+		case Mode::ResetMenu:     widthProbeRows = { "RESET (F11)", "SAVE CONFIG" }; break;
+		case Mode::NetworkMenu:   widthProbeRows = { "REMOTE >", "ZIFI >" }; break;
+		case Mode::ProtoPicker:   widthProbeRows = { "GOPHER", "TNFS" }; break;
+		case Mode::TextInput:     widthProbeRows = { textLabel_, textBuf_ }; break;
+		case Mode::ZxKeyboard:
+			widthProbeRows = {
+				"SYMBOL SHIFT (ALT) + KEY =",
+				"1=! 2=@ 3=# 4=$ 5=% 6=& 7=' 8=( 9=) 0=_",
+				"Q=<= W=<> E=>= R=< T=> Y=[ U=] O=; P=\"",
+				"A=~ S=| D=\\ F={ G=} H=^ J=- K=+ L==",
+				"Z=: X=GBP C=? V=/ B=* N=, M=.",
+			};
+			break;
+		case Mode::PeriphDetail: periphDetailRows(detailPeriphId_, widthProbeRows); break;
+		case Mode::Fdd3000DriveMenu: widthProbeRows = { "EJECT", "INSERT NEW", "INSERT DSK", "SAVE DISK" }; break;
+		case Mode::Fdd3000NewDiskFormat:
 		{
-			if (netSel_ == 0) { loadRemotes(); mode_ = Mode::RemoteList; remoteSel_ = 0; }
-			else if (netSel_ == 1) openPeriphDetail(PeriphId::ZiFi);
+			static const TosFs::Preset kPresets[4] = {
+				TosFs::Preset::TosTimex, TosFs::Preset::TosTimex640,
+				TosFs::Preset::TosTimex320, TosFs::Preset::TosTimex320Alt,
+			};
+			for (TosFs::Preset p : kPresets) widthProbeRows.push_back(TosFs::presetName(p));
+			break;
 		}
+		case Mode::RemoteList:
+			for (const auto& rc : remotes_)
+			{
+				if (!rc.alias.empty())
+					widthProbeRows.push_back(rc.alias);
+				else
+				{
+					char b[128];
+					snprintf(b, sizeof(b), "%s:%u (%s)", rc.host.c_str(), (unsigned)rc.port,
+						rc.proto == 0 ? "gopher" : "tnfs");
+					widthProbeRows.push_back(b);
+				}
+			}
+			widthProbeRows.push_back("[ADD REMOTE] FORGET"); // FORGET button adds to the row's real width too
+			break;
+		default: break; // FileBrowser/RemoteBrowser: title alone, see comment above
 	}
-	else if (mode_ == Mode::OptionsMenu)
+
+	// "###jase_menu" is a STABLE id suffix -- without it, every distinct
+	// title string (StorageMenu vs PeriphDetail vs...) is a brand new
+	// ImGui window as far as ImGui's own bookkeeping is concerned, losing
+	// position/size continuity on every single mode transition. The
+	// visible label (everything before "###") still updates normally.
+	// AlwaysAutoResize sizes to the BODY content only, not the title bar
+	// text -- a long dynamic title (e.g. "FDD3000 DISK A: /some/path")
+	// or a long row (e.g. a saved remote's host:port) would otherwise get
+	// silently clipped if other currently-visible content is narrower, so
+	// force a minimum width from the single longest string actually on
+	// screen this frame (title included).
+	float minWidth = ImGui::CalcTextSize(title.c_str()).x;
+	for (const std::string& row : widthProbeRows)
+		minWidth = std::max(minWidth, ImGui::CalcTextSize(row.c_str()).x);
+	minWidth += 60.0f; // padding for the window border/close button/row margins
+	ImGui::SetNextWindowSizeConstraints(ImVec2(minWidth, 0), ImVec2(1.0e9f, 1.0e9f));
+	ImGui::SetNextWindowSize(ImVec2(std::max(560.0f, minWidth), 0), ImGuiCond_FirstUseEver);
+	ImGui::Begin((title + "###jase_menu").c_str(), nullptr,
+		ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize);
+
+	switch (mode_)
 	{
-		if (sc == SDL_SCANCODE_UP)
-			optionsSel_ = (optionsSel_ - 1 + kOptionsItemCount) % kOptionsItemCount;
-		else if (sc == SDL_SCANCODE_DOWN)
-			optionsSel_ = (optionsSel_ + 1) % kOptionsItemCount;
-		else if (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER)
-			activateOptions();
-	}
-	else if (mode_ == Mode::MachinePicker)
-	{
-		if (sc == SDL_SCANCODE_UP)
-			machinePickerSel_ = (machinePickerSel_ - 1 + 3) % 3;
-		else if (sc == SDL_SCANCODE_DOWN)
-			machinePickerSel_ = (machinePickerSel_ + 1) % 3;
-		else if (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER)
-			activateMachinePicker();
-	}
-	else if (mode_ == Mode::ResetMenu)
-	{
-		if (sc == SDL_SCANCODE_UP)
-			resetSel_ = (resetSel_ - 1 + kResetItemCount) % kResetItemCount;
-		else if (sc == SDL_SCANCODE_DOWN)
-			resetSel_ = (resetSel_ + 1) % kResetItemCount;
-		else if (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER)
-			activateReset();
-	}
-	else if (mode_ == Mode::PeriphDetail)
-	{
-		int n = periphDetailRowCount(detailPeriphId_);
-		if (sc == SDL_SCANCODE_UP)
-			periphDetailSel_ = (periphDetailSel_ - 1 + n) % n;
-		else if (sc == SDL_SCANCODE_DOWN)
-			periphDetailSel_ = (periphDetailSel_ + 1) % n;
-		else if (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER)
-			activatePeriphDetailRow(detailPeriphId_, periphDetailSel_);
-	}
-	else if (mode_ == Mode::Fdd3000DriveMenu)
-	{
-		const int n = 4; // EJECT, INSERT NEW, INSERT DSK, SAVE DISK
-		if (sc == SDL_SCANCODE_UP)
+		case Mode::TopMenu:
 		{
-			fdd3000DriveMenuSel_ = (fdd3000DriveMenuSel_ - 1 + n) % n;
-			fdd3000PendingConfirm_ = false; // moved off the armed row -- see class comment
+			static const char* kItems[kTopItemCount] = {
+				"STORAGE >", "OPTIONS >", "RESET >", "NETWORK >", "ZX KEYBOARD", "CLOSE MENU",
+			};
+			int clicked = imguiActivatableList(std::vector<std::string>(kItems, kItems + kTopItemCount));
+			if (clicked >= 0) { topSel_ = clicked; activateTop(); }
+			break;
 		}
-		else if (sc == SDL_SCANCODE_DOWN)
+		case Mode::StorageMenu:
 		{
-			fdd3000DriveMenuSel_ = (fdd3000DriveMenuSel_ + 1) % n;
-			fdd3000PendingConfirm_ = false;
+			static const char* kItems[kStorageItemCount] = {
+				"LOAD SNAPSHOT (.SNA/.Z80)", "LOAD TAPE (.TAP/.TZX)",
+				"SAVE SNAPSHOT AS .SNA", "SAVE SNAPSHOT AS .Z80",
+				"MULTIFACE ONE >", "DIVIDE >", "DANDANATOR >", "SDI8255 >", "FDD3000 >",
+			};
+			int clicked = imguiActivatableList(std::vector<std::string>(kItems, kItems + kStorageItemCount));
+			if (clicked >= 0) { storageSel_ = clicked; activateStorage(); }
+			break;
 		}
-		else if (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER)
-			activateFdd3000DriveMenuRow(fdd3000DriveMenuSel_);
+		case Mode::OptionsMenu:
+		{
+			std::string machLabel = std::string("PREFERRED MACHINE: ") + kMachineNames[prefMachineIdx_] + " >";
+			if (ImGui::Selectable(machLabel.c_str())) { optionsSel_ = 0; activateOptions(); }
+			bool v;
+			v = prefTurboSound_;
+			if (ImGui::Checkbox("TURBOSOUND (RESTART)", &v)) { optionsSel_ = 1; activateOptions(); }
+			v = minZX_->isTimexVideo();
+			if (ImGui::Checkbox("TIMEX HIRES", &v)) { optionsSel_ = 2; activateOptions(); }
+			v = minZX_->isPcKeys();
+			if (ImGui::Checkbox("PC KEYS", &v)) { optionsSel_ = 3; activateOptions(); }
+			v = minZX_->isTapeFastload();
+			if (ImGui::Checkbox("TAPE FASTLOAD", &v)) { optionsSel_ = 4; activateOptions(); }
+			v = showIndicators_;
+			if (ImGui::Checkbox("SHOW INDICATORS", &v)) { optionsSel_ = 5; activateOptions(); }
+			v = showFps_;
+			if (ImGui::Checkbox("SHOW FPS", &v)) { optionsSel_ = 6; activateOptions(); }
+			v = autosaveSettings_;
+			if (ImGui::Checkbox("AUTOSAVE SETTINGS", &v)) { optionsSel_ = 7; activateOptions(); }
+			break;
+		}
+		case Mode::MachinePicker:
+		{
+			int clicked = imguiActivatableList({ kMachineNames[0], kMachineNames[1], kMachineNames[2] });
+			if (clicked >= 0) { machinePickerSel_ = clicked; activateMachinePicker(); }
+			break;
+		}
+		case Mode::ResetMenu:
+		{
+			int clicked = imguiActivatableList({ "RESET (F11)", "SAVE CONFIG" });
+			if (clicked >= 0) { resetSel_ = clicked; activateReset(); }
+			break;
+		}
+		case Mode::NetworkMenu:
+		{
+			int clicked = imguiActivatableList({ "REMOTE >", "ZIFI >" });
+			if (clicked == 0) { loadRemotes(); mode_ = Mode::RemoteList; remoteSel_ = 0; }
+			else if (clicked == 1) openPeriphDetail(PeriphId::ZiFi);
+			break;
+		}
+		case Mode::RemoteList:
+		{
+			std::vector<std::string> items;
+			for (const auto& rc : remotes_)
+			{
+				if (!rc.alias.empty())
+					items.push_back(rc.alias);
+				else
+				{
+					char b[128];
+					snprintf(b, sizeof(b), "%s:%u (%s)", rc.host.c_str(), (unsigned)rc.port,
+						rc.proto == 0 ? "gopher" : "tnfs");
+					items.push_back(b);
+				}
+			}
+			items.push_back("[ADD REMOTE]");
+			int clickedIdx = -1, forgetIdx = -1, focusedIdx = -1;
+			for (int i = 0; i < (int)items.size(); i++)
+			{
+				ImGui::PushID(i);
+				if (ImGui::Selectable(items[i].c_str()))
+					clickedIdx = i;
+				if (ImGui::IsItemFocused())
+					focusedIdx = i; // tracks arrow-key nav focus, for F8 below
+				if (i < (int)remotes_.size())
+				{
+					ImGui::SameLine();
+					if (ImGui::SmallButton("FORGET"))
+						forgetIdx = i;
+				}
+				ImGui::PopID();
+			}
+			// F8 (keyboard muscle memory, same key the old handleKey()-
+			// driven menu used) forgets whichever row currently has nav
+			// focus -- same effect as clicking that row's own FORGET.
+			if (forgetIdx < 0 && focusedIdx >= 0 && focusedIdx < (int)remotes_.size()
+			    && ImGui::IsKeyPressed(ImGuiKey_F8, false))
+				forgetIdx = focusedIdx;
+			if (forgetIdx >= 0) { remoteSel_ = forgetIdx; forgetSelectedRemote(); }
+			else if (clickedIdx >= 0) { remoteSel_ = clickedIdx; activateRemote(); }
+			break;
+		}
+		case Mode::ProtoPicker:
+		{
+			int clicked = imguiActivatableList({ "GOPHER", "TNFS" });
+			if (clicked >= 0) { protoSel_ = clicked; activateProto(); }
+			break;
+		}
+		case Mode::TextInput:
+		{
+			ImGui::TextUnformatted(textLabel_.c_str());
+			// Re-focus whenever we just entered TextInput mode OR the
+			// field itself changed underneath us (Host -> Port -> Path ->
+			// Alias all stay in Mode::TextInput -- see
+			// lastRenderedTextLabel_'s own comment). Without the second
+			// half of this check, confirmed live: only the FIRST field of
+			// a multi-step wizard could be typed into without clicking it
+			// by hand first -- Enter still advanced to the next field,
+			// but focus was never handed back to the (new) input box, so
+			// typing and even a second Enter silently went nowhere.
+			if (lastRenderedMode_ != modeAtEntry || lastRenderedTextLabel_ != textLabel_)
+				ImGui::SetKeyboardFocusHere();
+			bool enterPressed = ImGui::InputText("##textinput", textInputBuf_, sizeof(textInputBuf_),
+				ImGuiInputTextFlags_EnterReturnsTrue);
+			textBuf_ = textInputBuf_; // keep the std::string mirror current for advanceTextField()
+			ImGui::SameLine();
+			bool confirmClicked = ImGui::Button("OK");
+			lastRenderedTextLabel_ = textLabel_;
+			if (enterPressed || confirmClicked)
+				advanceTextField();
+			break;
+		}
+		case Mode::ZxKeyboard:
+		{
+			static const char* kLines[] = {
+				"SYMBOL SHIFT (ALT) + KEY =",
+				"1=! 2=@ 3=# 4=$ 5=% 6=& 7=' 8=( 9=) 0=_",
+				"Q=<= W=<> E=>= R=< T=> Y=[ U=] O=; P=\"",
+				"A=~ S=| D=\\ F={ G=} H=^ J=- K=+ L==",
+				"Z=: X=GBP C=? V=/ B=* N=, M=.",
+			};
+			for (const char* l : kLines)
+				ImGui::TextUnformatted(l);
+			if (ImGui::Button("CLOSE"))
+				mode_ = Mode::TopMenu;
+			break;
+		}
+		case Mode::PeriphDetail:
+		{
+			std::vector<std::string> items;
+			periphDetailRows(detailPeriphId_, items);
+			int clicked = imguiActivatableList(items);
+			if (clicked >= 0) { periphDetailSel_ = clicked; activatePeriphDetailRow(detailPeriphId_, clicked); }
+			break;
+		}
+		case Mode::Fdd3000DriveMenu:
+		{
+			static const char* kRows[4] = { "EJECT", "INSERT NEW", "INSERT DSK", "SAVE DISK" };
+			for (int i = 0; i < 4; i++)
+			{
+				ImGui::PushID(i);
+				bool clicked = ImGui::Selectable(kRows[i]);
+				ImGui::PopID();
+				if (clicked)
+				{
+					if (i != fdd3000DriveMenuSel_) fdd3000PendingConfirm_ = false;
+					fdd3000DriveMenuSel_ = i;
+					activateFdd3000DriveMenuRow(i);
+					break;
+				}
+			}
+			break;
+		}
+		case Mode::Fdd3000NewDiskFormat:
+		{
+			static const TosFs::Preset kPresets[4] = {
+				TosFs::Preset::TosTimex, TosFs::Preset::TosTimex640,
+				TosFs::Preset::TosTimex320, TosFs::Preset::TosTimex320Alt,
+			};
+			std::vector<std::string> items;
+			for (TosFs::Preset p : kPresets) items.push_back(TosFs::presetName(p));
+			int clicked = imguiActivatableList(items);
+			if (clicked >= 0) { newDiskFormatSel_ = clicked; activateNewDiskFormat(); }
+			break;
+		}
+		case Mode::FileBrowser:
+		case Mode::RemoteBrowser:
+		{
+			bool isRemote = (mode_ == Mode::RemoteBrowser);
+			std::string path = isRemote ? remoteCwdPath() : cwd_;
+			ImGui::TextWrapped("PATH: %s", path.c_str());
+			if (isRemote)
+			{
+				if (ImGui::Button("RELOAD (F2)")) reloadRemoteBrowser();
+				ImGui::SameLine();
+				if (ImGui::Button("SAVE COPY (F5)")) saveSelectedRemoteFile();
+				if (ImGui::IsKeyPressed(ImGuiKey_F2, false)) reloadRemoteBrowser();
+				if (ImGui::IsKeyPressed(ImGuiKey_F5, false)) saveSelectedRemoteFile();
+			}
+			ImGui::BeginChild("entries", ImVec2(520, 420), true);
+			for (int i = 0; i < (int)entries_.size(); i++)
+			{
+				const Entry& e = entries_[i];
+				std::string label = e.name + ((e.isDir && e.name != "..") ? "  <DIR>" : "");
+				ImGui::PushID(i);
+				bool clicked = ImGui::Selectable(label.c_str());
+				ImGui::PopID();
+				if (clicked)
+				{
+					fileSel_ = i;
+					if (isRemote) activateRemoteFile(); else activateFile();
+					break;
+				}
+			}
+			ImGui::EndChild();
+			break;
+		}
+		case Mode::Closed:
+			break;
 	}
-	else if (mode_ == Mode::Fdd3000NewDiskFormat)
+
+	if (statusFramesLeft_ > 0)
 	{
-		const int n = 4; // CP/M shares TosFs::Preset::TosTimex's own 40/1 geometry, no separate entry needed
-		if (sc == SDL_SCANCODE_UP)
-			newDiskFormatSel_ = (newDiskFormatSel_ - 1 + n) % n;
-		else if (sc == SDL_SCANCODE_DOWN)
-			newDiskFormatSel_ = (newDiskFormatSel_ + 1) % n;
-		else if (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER)
-			activateNewDiskFormat();
+		ImGui::Separator();
+		ImGui::TextColored(statusOk_ ? ImVec4(0.0f, 1.0f, 1.0f, 1.0f) : ImVec4(1.0f, 0.3f, 0.3f, 1.0f),
+			"%s", status_.c_str());
 	}
-	else if (mode_ == Mode::RemoteList)
-	{
-		int n = (int)remotes_.size() + 1; // + "[ADD REMOTE]"
-		if (sc == SDL_SCANCODE_UP)
-			remoteSel_ = (remoteSel_ - 1 + n) % n;
-		else if (sc == SDL_SCANCODE_DOWN)
-			remoteSel_ = (remoteSel_ + 1) % n;
-		else if (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER)
-			activateRemote();
-		else if (sc == SDL_SCANCODE_F8)
-			forgetSelectedRemote();
-	}
-	else if (mode_ == Mode::ProtoPicker)
-	{
-		if (sc == SDL_SCANCODE_UP)
-			protoSel_ = (protoSel_ - 1 + 2) % 2;
-		else if (sc == SDL_SCANCODE_DOWN)
-			protoSel_ = (protoSel_ + 1) % 2;
-		else if (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER)
-			activateProto();
-	}
-	else if (mode_ == Mode::FileBrowser || mode_ == Mode::RemoteBrowser)
-	{
-		if (mode_ == Mode::RemoteBrowser && sc == SDL_SCANCODE_F2)
-		{
-			reloadRemoteBrowser(); // doesn't need a non-empty selection, unlike everything below
-			return;
-		}
-		if (entries_.empty())
-			return;
-		if (sc == SDL_SCANCODE_UP)
-		{
-			if (fileSel_ > 0) fileSel_--;
-			if (fileSel_ < fileScroll_) fileScroll_ = fileSel_;
-		}
-		else if (sc == SDL_SCANCODE_DOWN)
-		{
-			if (fileSel_ + 1 < (int)entries_.size()) fileSel_++;
-			if (fileSel_ >= fileScroll_ + kFileRows) fileScroll_ = fileSel_ - kFileRows + 1;
-		}
-		else if (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER)
-		{
-			if (mode_ == Mode::FileBrowser) activateFile();
-			else activateRemoteFile();
-		}
-		else if (mode_ == Mode::RemoteBrowser && sc == SDL_SCANCODE_F5)
-			saveSelectedRemoteFile();
-	}
+
+	ImGui::End();
+	lastRenderedMode_ = modeAtEntry;
 }
 
-void OsdMenu::handleTextInput(const char* text)
-{
-	if (mode_ != Mode::TextInput || !text)
-		return;
-	if (textBuf_.size() < 120)
-		textBuf_ += text;
-}
+// Palette renderHud()'s own persistent LED/FPS overlay still needs --
+// everything else that used this (the old pixel-drawn menu) is gone.
+static const uint32_t kOsdBlack    = 0xFF000000;
+static const uint32_t kOsdWhiteBri = 0xFFFFFFFF;
+static const uint32_t kOsdGreenBri = 0xFF00FF00;
 
-// --- drawing -----------------------------------------------------------
+// --- drawing (still needed by renderHud()'s own persistent LED/FPS
+// overlay, which draws straight into the Spectrum's own pixel buffer,
+// not an ImGui window -- see renderHud()'s own comment) ----------------
 
 void OsdMenu::fillRect(uint8_t* pixels, int texW, int texH, int x, int y, int w, int h, uint32_t argb) const
 {
@@ -1234,9 +1478,6 @@ void OsdMenu::fillRect(uint8_t* pixels, int texW, int texH, int x, int y, int w,
 	}
 }
 
-// mago1 (see OsdFont.h) is PROPORTIONAL -- every glyph has its own pixel
-// width (OsdGlyph::width), unlike the earlier fixed-6px bitluni font.
-// Codes outside [32, 32+95) fall back to '?'.
 int OsdMenu::glyphWidth(unsigned char ch) const
 {
 	int rel = (int)ch - kOsdFontFirstChar;
@@ -1250,18 +1491,6 @@ int OsdMenu::textWidth(const std::string& text) const
 	for (unsigned char ch : text)
 		w += glyphWidth(ch) * kFontScale + kFontScale; // glyph + 1px inter-glyph gap
 	return w;
-}
-
-std::string OsdMenu::truncateToWidth(const std::string& s, int maxWidthPx) const
-{
-	int w = 0;
-	for (size_t i = 0; i < s.size(); i++)
-	{
-		w += glyphWidth((unsigned char)s[i]) * kFontScale + kFontScale;
-		if (w > maxWidthPx)
-			return s.substr(0, i);
-	}
-	return s;
 }
 
 void OsdMenu::drawText(uint8_t* pixels, int texW, int texH, int x, int y, const std::string& text, uint32_t argb) const
@@ -1298,325 +1527,6 @@ void OsdMenu::drawText(uint8_t* pixels, int texW, int texH, int x, int y, const 
 			}
 		}
 		cx += glyph.width * kFontScale + kFontScale; // glyph width + 1px gap
-	}
-}
-
-// Colour scheme lifted straight from pico-spec's own OSD (OSDMenu.cpp's
-// PrintRow()/WindowDraw(), see project notes): black border, title row
-// white-on-black, body rows black-on-white, focused row black-on-bright-
-// cyan. zxColor(c,bright) there indexes the same 16-colour ZX Spectrum
-// palette JASE's own zxColor()/speColors[] (minzx.cpp) already renders
-// the emulated screen with -- these are just that same palette's RGB
-// values (0xB0/0xFF per channel) written out directly, since OsdMenu
-// doesn't have access to minzx.cpp's file-local speColors[] table.
-static const uint32_t kOsdBlack     = 0xFF000000;
-static const uint32_t kOsdWhiteBri  = 0xFFFFFFFF;
-static const uint32_t kOsdCyanBri   = 0xFF00FFFF;
-static const uint32_t kOsdGreenBri  = 0xFF00FF00;
-static const uint32_t kOsdRedBri    = 0xFFFF0000;
-
-// No inter-row gap at all -- row height is exactly the font's own cell
-// height, nothing added. Kept as a named constant (not just deleted
-// from the rowH formulas) so a future tweak has one obvious place to
-// change, rather than re-deriving which "+N" to resurrect.
-static const int kRowGap = 0;
-
-void OsdMenu::renderSimpleList(uint8_t* pixels, int texW, int texH, const char* title,
-                                const std::vector<std::string>& items, int selIndex,
-                                const std::string& statusLine, bool statusOk) const
-{
-	const int rowH = kOsdFontHeight * kFontScale + kRowGap;
-	const int titleH = rowH;
-	const int border = kFontScale;
-	int extraRows = statusLine.empty() ? 0 : 1;
-	int boxW = texW - 40;
-	int boxH = titleH + (int)(items.size() + extraRows) * rowH + 4;
-	int boxX = texW / 2 - boxW / 2, boxY = 8;
-
-	fillRect(pixels, texW, texH, boxX - border, boxY - border, boxW + 2 * border, boxH + 2 * border, kOsdBlack);
-	fillRect(pixels, texW, texH, boxX, boxY, boxW, titleH, kOsdBlack);
-	drawText(pixels, texW, texH, boxX + 2 * kFontScale, boxY + kFontScale, title, kOsdWhiteBri);
-
-	int textX = boxX + 2 * kFontScale, rowY0 = boxY + titleH;
-	int maxWidthPx = boxW - 4 * kFontScale;
-	for (size_t i = 0; i < items.size(); i++)
-	{
-		int rowY = rowY0 + (int)i * rowH;
-		bool sel = ((int)i == selIndex);
-		fillRect(pixels, texW, texH, boxX, rowY - 1, boxW, rowH, sel ? kOsdCyanBri : kOsdWhiteBri);
-		drawText(pixels, texW, texH, textX, rowY, truncateToWidth(items[i], maxWidthPx), kOsdBlack);
-	}
-	if (extraRows)
-	{
-		int rowY = rowY0 + (int)items.size() * rowH;
-		fillRect(pixels, texW, texH, boxX, rowY - 1, boxW, rowH, kOsdWhiteBri);
-		drawText(pixels, texW, texH, textX, rowY, truncateToWidth(statusLine, maxWidthPx), statusOk ? kOsdGreenBri : kOsdRedBri);
-	}
-}
-
-// Symbol Shift legend verified against the official "Recreated ZX
-// Spectrum Keyboard Technical Document" (QWERTY Key List, Symbol Shift
-// column) -- see OsdMenu.h. On JASE's own keyboard matrix (minzx.cpp),
-// Symbol Shift is (left or right) Alt. "GBP" spells out the pound sign
-// since it isn't in mago1's ASCII range either. The six codepoints
-// mago1's "Eye Candy" variant otherwise repurposes as decorative icons
-// (^ _ { | } ~) are hand-drawn overrides in bake_mago_font.py instead,
-// so they're safe to use literally here (and anywhere else real text
-// might contain them -- see that script for the actual bug this fixed).
-void OsdMenu::renderZxKeyboard(uint8_t* pixels, int texW, int texH) const
-{
-	std::vector<std::string> lines = {
-		"SYMBOL SHIFT (ALT) + KEY =",
-		"1=! 2=@ 3=# 4=$ 5=% 6=& 7=' 8=( 9=) 0=_",
-		"Q=<= W=<> E=>= R=< T=> Y=[ U=] O=; P=\"",
-		"A=~ S=| D=\\ F={ G=} H=^ J=- K=+ L==",
-		"Z=: X=GBP C=? V=/ B=* N=, M=.",
-	};
-	renderSimpleList(pixels, texW, texH, "ZX KEYBOARD", lines, -1);
-}
-
-void OsdMenu::render(uint8_t* pixels, int texW, int texH)
-{
-	if (mode_ == Mode::Closed)
-		return;
-
-	size_t bufSize = (size_t)texW * texH * 4;
-	if (!haveBackground_)
-	{
-		background_.assign(pixels, pixels + bufSize);
-		haveBackground_ = true;
-	}
-	else
-	{
-		memcpy(pixels, background_.data(), bufSize);
-	}
-
-	if (statusFramesLeft_ > 0)
-		statusFramesLeft_--;
-
-	if (mode_ == Mode::NetworkMenu)
-	{
-		renderSimpleList(pixels, texW, texH, "NETWORK", { "REMOTE >", "ZIFI >" }, netSel_,
-			statusFramesLeft_ > 0 ? status_ : "", statusOk_);
-		return;
-	}
-	if (mode_ == Mode::RemoteList)
-	{
-		std::vector<std::string> items;
-		for (const auto& rc : remotes_)
-		{
-			if (!rc.alias.empty())
-				items.push_back(rc.alias);
-			else
-			{
-				char b[128];
-				snprintf(b, sizeof(b), "%s:%u (%s)", rc.host.c_str(), (unsigned)rc.port,
-					rc.proto == 0 ? "gopher" : "tnfs");
-				items.push_back(b);
-			}
-		}
-		items.push_back("[ADD REMOTE]");
-		const char* title = remotes_.empty() ? "REMOTE" : "REMOTE (F8=FORGET)";
-		renderSimpleList(pixels, texW, texH, title, items, remoteSel_,
-			statusFramesLeft_ > 0 ? status_ : "", statusOk_);
-		return;
-	}
-	if (mode_ == Mode::ProtoPicker)
-	{
-		renderSimpleList(pixels, texW, texH, "ADD REMOTE: PROTOCOL", { "GOPHER", "TNFS" }, protoSel_);
-		return;
-	}
-	if (mode_ == Mode::TextInput)
-	{
-		std::string line = textLabel_ + ": " + textBuf_ + "_";
-		const char* title = (textPurpose_ == TextPurpose::PeriphHostPort) ? "CONNECT"
-		                   : (textPurpose_ == TextPurpose::Fdd3000SaveAs) ? "FDD3000"
-		                   : "ADD REMOTE";
-		renderSimpleList(pixels, texW, texH, title, { line }, -1);
-		return;
-	}
-	if (mode_ == Mode::Fdd3000DriveMenu)
-	{
-		Fdd3000* p = minZX_->getFdd3000();
-		static const char* kDriveLetter[4] = { "A", "B", "C", "D" };
-		std::string title = std::string("FDD3000 DISK ") + kDriveLetter[fdd3000DriveSlot_] + ": "
-		                   + pathOrNone(p->getDiskPath(fdd3000DriveSlot_));
-		renderSimpleList(pixels, texW, texH, title.c_str(),
-			{ "EJECT", "INSERT NEW", "INSERT DSK", "SAVE DISK" }, fdd3000DriveMenuSel_,
-			statusFramesLeft_ > 0 ? status_ : "", statusOk_);
-		return;
-	}
-	if (mode_ == Mode::Fdd3000NewDiskFormat)
-	{
-		static const TosFs::Preset kPresets[4] = {
-			TosFs::Preset::TosTimex, TosFs::Preset::TosTimex640,
-			TosFs::Preset::TosTimex320, TosFs::Preset::TosTimex320Alt,
-		};
-		std::vector<std::string> items;
-		for (TosFs::Preset p : kPresets) items.push_back(TosFs::presetName(p));
-		static const char* kDriveLetter[4] = { "A", "B", "C", "D" };
-		std::string title = std::string("NEW DISK ") + kDriveLetter[fdd3000DriveSlot_];
-		renderSimpleList(pixels, texW, texH, title.c_str(), items, newDiskFormatSel_);
-		return;
-	}
-	if (mode_ == Mode::TopMenu)
-	{
-		static const char* kItems[kTopItemCount] = {
-			"STORAGE >", "OPTIONS >", "RESET >", "NETWORK >", "ZX KEYBOARD", "CLOSE MENU",
-		};
-		renderSimpleList(pixels, texW, texH, "JASE MENU",
-			std::vector<std::string>(kItems, kItems + kTopItemCount), topSel_,
-			statusFramesLeft_ > 0 ? status_ : "", statusOk_);
-		return;
-	}
-	if (mode_ == Mode::StorageMenu)
-	{
-		static const char* kItems[kStorageItemCount] = {
-			"LOAD SNAPSHOT (.SNA/.Z80)",
-			"LOAD TAPE (.TAP/.TZX)",
-			"SAVE SNAPSHOT AS .SNA",
-			"SAVE SNAPSHOT AS .Z80",
-			"MULTIFACE ONE >",
-			"DIVIDE >",
-			"DANDANATOR >",
-			"SDI8255 >",
-			"FDD3000 >",
-		};
-		renderSimpleList(pixels, texW, texH, "STORAGE",
-			std::vector<std::string>(kItems, kItems + kStorageItemCount), storageSel_,
-			statusFramesLeft_ > 0 ? status_ : "", statusOk_);
-		return;
-	}
-	if (mode_ == Mode::OptionsMenu)
-	{
-		std::vector<std::string> items = {
-			std::string("PREFERRED MACHINE: ") + kMachineNames[prefMachineIdx_] + " >",
-			std::string("TURBOSOUND (RESTART): ") + (prefTurboSound_ ? "ON" : "OFF"),
-			std::string("TIMEX HIRES: ") + (minZX_->isTimexVideo() ? "ON" : "OFF"),
-			std::string("PC KEYS: ") + (minZX_->isPcKeys() ? "ON" : "OFF"),
-			std::string("TAPE FASTLOAD: ") + (minZX_->isTapeFastload() ? "ON" : "OFF"),
-			std::string("SHOW INDICATORS: ") + (showIndicators_ ? "ON" : "OFF"),
-			std::string("SHOW FPS: ") + (showFps_ ? "ON" : "OFF"),
-			std::string("AUTOSAVE SETTINGS: ") + (autosaveSettings_ ? "ON" : "OFF"),
-		};
-		renderSimpleList(pixels, texW, texH, "OPTIONS", items, optionsSel_,
-			statusFramesLeft_ > 0 ? status_ : "", statusOk_);
-		return;
-	}
-	if (mode_ == Mode::MachinePicker)
-	{
-		renderSimpleList(pixels, texW, texH, "PREFERRED MACHINE (RESTART)",
-			{ kMachineNames[0], kMachineNames[1], kMachineNames[2] }, machinePickerSel_);
-		return;
-	}
-	if (mode_ == Mode::ResetMenu)
-	{
-		renderSimpleList(pixels, texW, texH, "RESET",
-			{ "RESET (F11)", "SAVE CONFIG" }, resetSel_,
-			statusFramesLeft_ > 0 ? status_ : "", statusOk_);
-		return;
-	}
-	if (mode_ == Mode::PeriphDetail)
-	{
-		std::vector<std::string> items;
-		periphDetailRows(detailPeriphId_, items);
-		static const char* kTitles[] = { "MULTIFACE ONE", "DIVIDE", "DANDANATOR", "SDI8255", "FDD3000", "ZIFI" };
-		renderSimpleList(pixels, texW, texH, kTitles[(int)detailPeriphId_], items, periphDetailSel_,
-			statusFramesLeft_ > 0 ? status_ : "", statusOk_);
-		return;
-	}
-	if (mode_ == Mode::ZxKeyboard)
-	{
-		renderZxKeyboard(pixels, texW, texH);
-		return;
-	}
-
-	// FileBrowser or RemoteBrowser -- same Entry{name,isDir} shape, same
-	// scroll/cursor fields, laid out with the fixed-row scroller instead
-	// of renderSimpleList() (which sizes its box to fit every item, no
-	// good for a directory that might have hundreds of entries). Row
-	// spacing, the "name ... <DIR>" right-aligned marker, the separate
-	// path/breadcrumb row, and the always-on hotkey legend all match a
-	// real pico-spec device photo of its own TNFS "Open File" browser.
-	const int rowH = kOsdFontHeight * kFontScale + kRowGap;
-	const int titleH = rowH;
-	const int border = kFontScale;
-	bool showStatus = statusFramesLeft_ > 0;
-	int boxW = texW - 40;
-	int boxH = titleH /*title*/ + titleH /*path*/ + kFileRows * rowH + titleH /*legend*/ + (showStatus ? rowH : 0) + 4;
-	int boxX = texW / 2 - boxW / 2, boxY = 8;
-
-	// Black border, like OSD::WindowDraw()'s vga.rect() -- an outline, not
-	// a filled background (the body/title fills below cover the interior
-	// completely anyway).
-	fillRect(pixels, texW, texH, boxX - border, boxY - border, boxW + 2 * border, boxH + 2 * border, kOsdBlack);
-
-	// Title bar: white text on black.
-	fillRect(pixels, texW, texH, boxX, boxY, boxW, titleH, kOsdBlack);
-	const char* title = "JASE MENU";
-	if (mode_ == Mode::FileBrowser)
-		title = (browseAction_ == Action::LoadTape) ? "LOAD TAPE" : "LOAD SNAPSHOT";
-	else if (mode_ == Mode::RemoteBrowser)
-		title = (activeProto_ == Proto::Gopher) ? "GOPHER" : "TNFS";
-	drawText(pixels, texW, texH, boxX + 2 * kFontScale, boxY + kFontScale, title, kOsdWhiteBri);
-
-	int textX = boxX + 2 * kFontScale, rowY0 = boxY + titleH;
-	int maxWidthPx = boxW - 4 * kFontScale;
-
-	// Path/breadcrumb row -- a second header line, same style as the
-	// title (continues the black bar rather than a separate box).
-	std::string path = truncateToWidth((mode_ == Mode::RemoteBrowser) ? remoteCwdPath() : cwd_, maxWidthPx);
-	fillRect(pixels, texW, texH, boxX, rowY0, boxW, titleH, kOsdBlack);
-	drawText(pixels, texW, texH, textX, rowY0 + kFontScale, path, kOsdWhiteBri);
-	rowY0 += titleH;
-
-	int visible = std::min((int)entries_.size() - fileScroll_, kFileRows);
-	for (int row = 0; row < kFileRows; row++)
-	{
-		int rowY = rowY0 + row * rowH;
-		if (row >= visible)
-		{
-			fillRect(pixels, texW, texH, boxX, rowY - 1, boxW, rowH, kOsdWhiteBri);
-			continue;
-		}
-		int idx = fileScroll_ + row;
-		const Entry& e = entries_[idx];
-		bool sel = (idx == fileSel_);
-		fillRect(pixels, texW, texH, boxX, rowY - 1, boxW, rowH, sel ? kOsdCyanBri : kOsdWhiteBri);
-
-		static const char* kDirMarker = "<DIR>";
-		std::string label = e.name;
-		if (e.isDir && e.name != "..")
-		{
-			int markerW = textWidth(kDirMarker);
-			int avail = maxWidthPx > markerW + kFontScale ? maxWidthPx - markerW - kFontScale : maxWidthPx;
-			label = truncateToWidth(label, avail);
-			int markerX = boxX + boxW - 2 * kFontScale - markerW;
-			drawText(pixels, texW, texH, markerX, rowY, kDirMarker, kOsdBlack);
-		}
-		else
-		{
-			label = truncateToWidth(label, maxWidthPx);
-		}
-		drawText(pixels, texW, texH, textX, rowY, label, kOsdBlack);
-	}
-	rowY0 += kFileRows * rowH;
-
-	// Hotkey legend -- always visible (not transient like status_), and
-	// only lists keys this build actually implements (see handleKey()):
-	// real pico-spec screens also show F7 Upload/F8 Del here, which JASE
-	// doesn't support yet, so they're left off rather than shown as dead
-	// keys.
-	fillRect(pixels, texW, texH, boxX, rowY0, boxW, titleH, kOsdBlack);
-	const char* legend = (mode_ == Mode::RemoteBrowser) ? "ENT=LOAD  F2=RELOAD  F5=SAVE A COPY"
-	                                                     : "ENT=LOAD";
-	drawText(pixels, texW, texH, textX, rowY0 + kFontScale, legend, kOsdWhiteBri);
-	rowY0 += titleH;
-
-	if (showStatus)
-	{
-		fillRect(pixels, texW, texH, boxX, rowY0 - 1, boxW, rowH, kOsdWhiteBri);
-		drawText(pixels, texW, texH, textX, rowY0, truncateToWidth(status_, maxWidthPx), statusOk_ ? kOsdGreenBri : kOsdRedBri);
 	}
 }
 
